@@ -14,6 +14,7 @@ import {
   createMemoryApi,
   derivedFromQuery,
   fitBudget,
+  isDesktopShellRequest,
   isLoopbackAddress,
   isLoopbackHost,
   isSameOriginRequest,
@@ -67,7 +68,7 @@ function makeRead(progress = {}, tasks = {}) {
   })
 }
 
-function makeReq({ url, method = 'GET', origin, site = 'same-origin', address = '127.0.0.1', host = '127.0.0.1:3080' } = {}) {
+function makeReq({ url, method = 'GET', origin, site = 'same-origin', address = '127.0.0.1', host = '127.0.0.1:3080', cookie } = {}) {
   return {
     url,
     method,
@@ -75,6 +76,7 @@ function makeReq({ url, method = 'GET', origin, site = 'same-origin', address = 
       host,
       ...origin === undefined ? {} : { origin },
       ...site === null ? {} : { 'sec-fetch-site': site },
+      ...cookie === undefined ? {} : { cookie },
     },
     socket: { remoteAddress: address },
   }
@@ -254,6 +256,40 @@ test('the gate needs both the socket and the origin', () => {
   assert.equal(isTrustedRequest(makeReq({ origin: 'http://127.0.0.1:3080' })), true)
   assert.equal(isTrustedRequest(makeReq({ origin: 'http://127.0.0.1:3080', address: '10.0.0.5' })), false)
   assert.equal(isTrustedRequest(makeReq({ origin: 'http://evil.test' })), false)
+})
+
+test('the desktop shell forward is admitted in the shape it actually sends', () => {
+  // What `forwardWebRequest` leaves behind (app.asar/lib/main.js): origin and
+  // sec-fetch-site deleted, the shell's own cookie set, and `Host` regenerated
+  // by `fetch` from the target URL. The real request therefore keeps `Host`;
+  // keying admission on its absence refuses the one shape the desktop sends.
+  const forwarded = () => makeReq({ site: null, cookie: 'host-cookie', host: '127.0.0.1:53702' })
+
+  assert.equal(isSameOriginRequest(forwarded()), false, 'both browser markers really are gone')
+  assert.equal(isDesktopShellRequest(forwarded()), true)
+  assert.equal(isTrustedRequest(forwarded()), true)
+})
+
+test('the shell branch never widens past its shape', () => {
+  assert.equal(isDesktopShellRequest(makeReq({ site: null })), false, 'no cookie, so a bare curl')
+  assert.equal(isDesktopShellRequest(makeReq({ site: null, cookie: '' })), false, 'an empty cookie is no cookie')
+  assert.equal(isDesktopShellRequest(makeReq({ site: null, cookie: 'c', origin: 'http://127.0.0.1:3080' })), false, 'an Origin is judged by the same-origin check')
+  assert.equal(isDesktopShellRequest(makeReq({ site: null, cookie: 'c', origin: 'http://evil.test' })), false)
+  assert.equal(isDesktopShellRequest(makeReq({ cookie: 'c' })), false, 'a browser carries sec-fetch-site and stays on the same-origin path')
+  assert.equal(isDesktopShellRequest(makeReq({ site: 'cross-site', cookie: 'c' })), false)
+
+  // The two doors that bound reachability are unchanged.
+  assert.equal(isTrustedRequest(makeReq({ site: null, cookie: 'c', address: '10.0.0.5' })), false)
+  assert.equal(isTrustedRequest(makeReq({ site: null, cookie: 'c', host: 'rebind.evil.test:3080' })), false)
+})
+
+test('sec-fetch-mode and sec-fetch-dest survive the forward and change nothing', () => {
+  // The shell deletes only four headers; the rest of the browser's fetch
+  // metadata arrives untouched, so the branch must not read it.
+  const req = makeReq({ site: null, cookie: 'host-cookie' })
+  req.headers['sec-fetch-mode'] = 'cors'
+  req.headers['sec-fetch-dest'] = 'empty'
+  assert.equal(isTrustedRequest(req), true)
 })
 
 /* --------------------------------------------------------------- requests -- */
@@ -671,4 +707,29 @@ test('the shelves route never serves a cross-site request', async () => {
   const res = await call(api, { url: `${MEMORY_API_PREFIX}/shelves`, origin: 'https://evil.example', site: 'cross-site' })
   assert.equal(res.status, 403)
   assert.equal(calls, 0)
+})
+
+test('the shelves route answers the desktop shell, and only with its cookie', async () => {
+  // The regression this file exists for: the desktop window's fetch reaches the
+  // Host as `Host` + `cookie`, no `origin`, no `sec-fetch-site`, and used to be
+  // answered 403 — the Memory tab and this card both showed `forbidden`.
+  let calls = 0
+  const cli = {
+    query: async () => [],
+    listShelves: async () => {
+      calls += 1
+      return [{ name: 'default', path: '/a', connected: true }]
+    },
+  }
+  const api = createMemoryApi({ cli, read: makeRead(), status: makeStatus() })
+  const url = `${MEMORY_API_PREFIX}/shelves`
+
+  const forwarded = await call(api, { url, site: null, cookie: 'host-cookie' })
+  assert.equal(forwarded.status, 200)
+  assert.deepEqual(forwarded.body.shelves.map((s) => s.name), ['default'])
+
+  const bare = await call(api, { url, site: null })
+  assert.equal(bare.status, 403, 'a markerless request without the cookie is still a bare client')
+  assert.equal(bare.body.error, 'forbidden')
+  assert.equal(calls, 1, 'the refused request never reached hypatia')
 })

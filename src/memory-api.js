@@ -37,19 +37,39 @@
  * claim; the loopback socket is what actually bounds reachability, and the other
  * two narrow it to this page.
  *
+ * ### The desktop shell forwards, and drops the markers
+ *
+ * dsh-desktop does not serve the page from a loopback origin: its window loads
+ * `dsh-app://app/`, and every path that is not a static asset is forwarded to
+ * the Host by `forwardWebRequest` (`app.asar/lib/main.js`), which deletes
+ * `host`, `origin`, `cookie` and `sec-fetch-site` before `fetch`ing the target.
+ * `Host` comes back on its own — HTTP/1.1 requires it, so `fetch` regenerates
+ * it from the target URL — the shell sets its own cookie, and neither browser
+ * marker returns. The same-origin check reads exactly those markers, so it
+ * refuses a request the shell itself sent, and the tab shows `forbidden`.
+ * `isDesktopShellRequest` admits that one shape: no `Origin`, no
+ * `sec-fetch-site`, a cookie. A page cannot forge it (every browser request
+ * carries `sec-fetch-site`, a forbidden header name no script may set or drop),
+ * and a bare `curl` carries no cookie, so the loopback socket and the loopback
+ * `Host` remain the doors, and this branch only adds the way through them that
+ * the desktop already uses. It deliberately does not test `Host`: that header
+ * is present on the forwarded request, and requiring it absent refuses the only
+ * shape the desktop sends.
+ *
  * ### Why a WRITE route is allowed to live here
  *
  * `POST /consolidate` is the family's first route that causes work, so it is
- * worth stating why the three checks above are still enough. It writes nothing
+ * worth stating why the checks above are still enough. It writes nothing
  * itself: it queues the same consolidation task the automatic trigger queues,
  * through the same function, on the same durable queue. It cannot choose what
  * is written (the range comes from the Host's own watermarks), cannot name an
  * entry, and cannot reach beyond the shelf the profile selected. What a hostile
  * page could do, if it got past the checks, is cause summarisation the user did
- * not ask for — so the checks are kept exactly as they were, and the write
- * route is only reachable from a same-origin page on this loopback GUI. Every
- * route in the family, read or write, calls `isTrustedRequest` first; the write
- * route adds a method gate (`POST` only) on top.
+ * not ask for — so the write route carries the same checks as the reads rather
+ * than a compromise of its own, and it is reachable only from a same-origin
+ * page on this loopback GUI or from the desktop shell's own forward (the branch
+ * below). Every route in the family, read or write, calls `isTrustedRequest`
+ * first; the write route adds a method gate (`POST` only) on top.
  *
  * ## What it will not return
  *
@@ -174,12 +194,31 @@ export function isSameOriginRequest(req) {
 }
 
 /**
+ * Whether the request is the desktop shell's forward of this page's own fetch.
+ *
+ * The shape is the one `forwardWebRequest` leaves behind: `Origin` and
+ * `sec-fetch-site` deleted, a `cookie` set by the shell, and `Host` regenerated
+ * by `fetch`. See the module comment for why the two markers are gone and why
+ * their absence is not something a page can produce.
+ *
+ * @param {import('node:http').IncomingMessage} req - the incoming request.
+ * @returns {boolean} true when the request carries neither browser marker and a cookie.
+ */
+export function isDesktopShellRequest(req) {
+  if (req.headers.origin !== undefined) return false
+  if (req.headers['sec-fetch-site'] !== undefined) return false
+  const { cookie } = req.headers
+  return cookie !== undefined && cookie !== ''
+}
+
+/**
  * The single admission gate the route calls first.
  * @param {import('node:http').IncomingMessage} req - the incoming request.
  * @returns {boolean} true when the request may reach the CLI.
  */
 export function isTrustedRequest(req) {
-  return isLoopbackRequest(req) && isLoopbackHost(req.headers.host) && isSameOriginRequest(req)
+  return isLoopbackRequest(req) && isLoopbackHost(req.headers.host)
+    && (isSameOriginRequest(req) || isDesktopShellRequest(req))
 }
 
 /**

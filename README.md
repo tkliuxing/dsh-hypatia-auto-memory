@@ -329,11 +329,11 @@ agent/created ──▶ rules/taboos inject()
   **disabled but kept in place** once the session is caught up: hiding it would
   make the user rediscover it every time the session falls behind, which is
   exactly when they look for it. It rides the Memory tab's own route family,
-  whose first **write** route (`POST /consolidate`) keeps all three
-  self-authentication checks the read routes use — loopback socket, loopback
-  `Host`, same-origin — and refuses anything but `POST`, so the write cannot be
-  triggered by a link or an image tag. Nothing on any of the three faces runs a
-  model call in the main session.
+  whose first **write** route (`POST /consolidate`) keeps the read routes'
+  self-authentication — loopback socket, loopback `Host`, and either
+  same-origin or the desktop shell's own forward — and refuses anything but
+  `POST`, so the write cannot be triggered by a link or an image tag. Nothing on
+  any of the three faces runs a model call in the main session.
 
 - **Work units** are adjudicated, not guessed. Candidates come from `similar`
   (the only search that reports a distance), with the operational layer left
@@ -472,6 +472,14 @@ agent/created ──▶ rules/taboos inject()
   loopback name (`localhost`, `127.x`, `[::1]`), and the request same-origin. A
   browser tab on this page passes all three; a page on another origin fails the
   last even from the same machine, and a DNS-rebound page fails the `Host` check.
+  The desktop window is admitted by a fourth shape rather than by one of these
+  three: it serves the page from `dsh-app://app/` and forwards every API path to
+  the Host with `Origin` and `sec-fetch-site` deleted, so a request carrying
+  neither browser marker but a cookie is treated as that forward
+  ([#11](https://github.com/tkliuxing/dsh-hypatia-auto-memory/issues/11)). No
+  page can produce that shape — a browser always sends `sec-fetch-site`, and a
+  script can neither set nor drop a forbidden header name — and a bare client
+  sends no cookie, so the reachability boundary is unchanged.
   `~/.dsh/storages/hypatia_auto_memory.json` and
   `hypatia_auto_memory_diag.json` remain the durable record; the tab is a view of
   the same facts, not a replacement for them.
@@ -657,7 +665,7 @@ now only projects plugin Config forms.)
 |---|---|
 | No entries after chatting | `enabled: false`, missing `hypatia` binary, or the collect fiber PENDING (needs `sessions`, `storageDomain`, `subprocess` from the base composition) — check profile logs |
 | Nothing logged for a whole run after a restart | The storage domain refused to open because a stored record failed its schema. The storage service validates on read, not on write, so a bad write only surfaces at the next startup — and one bad row fails the whole domain. Look for `startup failed` / `does not match its schema` in the profile log. Task rows missing `error` are now defaulted; for any other bad row, stop DSH, remove it from `~/.dsh/storages/hypatia_auto_memory.json`, and restart |
-| Memory tab never shows data, or shows a read failure | The page is not reached over a **loopback origin**. The route authenticates itself — loopback socket, loopback `Host`, same-origin — so reading DSH from another device (a LAN address, or a `0.0.0.0` binding) is refused by design, and so is a tunnel presenting a public `Host`. Both halves of the payload are refused together, so the tab reports a load failure rather than partial data. Open the GUI at `127.0.0.1` or `localhost` |
+| Memory tab never shows data, or shows a read failure | The page is not reached over a **loopback origin**. The route authenticates itself — loopback socket, loopback `Host`, same-origin — so reading DSH from another device (a LAN address, or a `0.0.0.0` binding) is refused by design, and so is a tunnel presenting a public `Host`. Both halves of the payload are refused together, so the tab reports a load failure rather than partial data. Open the GUI at `127.0.0.1` or `localhost`. The desktop window is not this case: its forward carries no `Origin` and no `sec-fetch-site`, and is recognized as such ([#11](https://github.com/tkliuxing/dsh-hypatia-auto-memory/issues/11)) |
 | Entries appear only after a turn finishes | By design: spans are cut at `turn/end`, or at the first `step/end` once a turn has run longer than `flushWindowMs`, so an entry never lacks its own tool results |
 | Logging works, no summaries | `consolidation.models` is empty or invalid — one warning at first trigger |
 | Summaries but no `sum2-*` | Fewer than `cascade.batchSize` unarchived tier-1 summaries in that project yet |
