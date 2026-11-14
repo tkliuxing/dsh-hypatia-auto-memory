@@ -128,6 +128,21 @@ recall 监听或自动批准。那些属于上面那行 `hypatia-auto-memory`，
 另一种失败是两行**不同** row id 声明同一个 `config.id`：registry 会用
 `Duplicate agent preset: smart-memory` 拒绝第二次注册。在原处留一段注释即可。
 
+**行名只能是包根，不能是「包名/工具名」。** `config.plugins` 的每一行都是 loader
+entry，`name` 必须能作为模块解析，所以只能写
+`@deepseek-ai/dsh-tool-subagent-control`，不能写
+`@deepseek-ai/dsh-tool-subagent-control/list-agents`。dsh 0.2.1 起不再发布按工具拆分的
+子路径导出（上游提交 `4df09d37d5`，2026-10-17，*register shared control tools
+together*），这种行 import 会被拒绝、fiber 永远建不起来，注册表把整份预设标成
+invalid，**任何**用该预设新建的会话都直接报
+`agent-preset/invalid: <row id> (@scope/package/tool): never started`。
+
+2.4.4 就是这样踩的（`长程记忆` 里残留一行 `tool-subagent-list-agents`），2.4.5 删掉。
+工具本身没消失：control 插件的 `apply()` 把 `send_message` / `interrupt_agent` /
+`list_agents` 一起注册，上面那一行插件行就覆盖了三个工具。守卫两处：
+`test/preset-rows.test.mjs`（行不是包根就红）与 `scripts/check-preset-rows.mjs`
+（升级 dsh 后按当前安装把每行真解析一遍；没有可解析的安装时报 `UNKNOWN` 而不是通过）。
+
 ## 工作原理
 
 ```

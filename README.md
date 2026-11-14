@@ -158,6 +158,33 @@ Two *distinct* rows declaring one `config.id` fail the other way, with `Duplicat
 agent preset: smart-memory` from the registry. A comment where the row used to be
 is enough.
 
+**Rows name packages, never tools.** Every row in `config.plugins` is a loader
+entry whose `name` must resolve as a module, so it has to be a package root:
+`@deepseek-ai/dsh-tool-subagent-control`, not
+`@deepseek-ai/dsh-tool-subagent-control/list-agents`. dsh 0.2.1 stopped
+publishing per-tool subpath exports (upstream commit `4df09d37d5`, 2026-10-17,
+*register shared control tools together*), so a `包名/工具名` row fails to import,
+its fiber never starts, and **every** session created on this preset dies with:
+
+```
+agent-preset/invalid: <row id> (@scope/package/tool): never started
+```
+
+That is what 2.4.4 shipped — one stale `tool-subagent-list-agents` row left over
+from the per-tool era — and 2.4.5 removes it. The tool itself did not go
+anywhere: the control plugin's `apply()` registers `send_message`,
+`interrupt_agent` and `list_agents` together, so the single plugin row above
+covers all three. Two guards keep it that way: `test/preset-rows.test.mjs` fails
+on any row that is not a package root, and after upgrading dsh you can resolve
+every row against the installed host with
+
+```sh
+node scripts/check-preset-rows.mjs
+```
+
+It prints `UNKNOWN` (not a pass) when there is no installed dsh to resolve
+against.
+
 ## How it works
 
 ```
