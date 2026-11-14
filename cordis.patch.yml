@@ -136,10 +136,21 @@
             isolate:
               workflowEngine: true
             config:
+              # One row, not two. Until dsh 0.2.1 this package also exported a
+              # `./list-agents` subpath, and a preset could mount list_agents on
+              # its own through `'@deepseek-ai/dsh-tool-subagent-control/list-agents'`.
+              # Commit 4df09d37d5 (2026-10-17, "register shared control tools
+              # together") dropped that export: `apply()` now registers
+              # send_message, interrupt_agent and list_agents as one plugin. A
+              # `/subpath` row therefore fails to import, the fiber never starts,
+              # and every session naming this preset dies with
+              # `agent-preset/invalid: <row id> (...): never started`.
+              # Never re-add a `包名/工具名` row here: preset rows name package
+              # roots, and only package roots. `test/preset-rows.test.mjs` guards
+              # this, and `scripts/check-preset-rows.mjs` resolves each row
+              # against the dsh actually installed.
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent-list-agents
-                name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
               - id: tool-subagent
                 name: '@deepseek-ai/dsh-tool-subagent'
                 config:
