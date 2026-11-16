@@ -33,10 +33,10 @@
  * broken, 2 = usage error.
  */
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -46,6 +46,32 @@ export const PRESET_PATCH_FILES = [
   join(REPO, 'cordis.patch.yml'),
   join(REPO, 'compat-preset', 'cordis.patch.yml'),
 ]
+
+/**
+ * The known patch files this checkout actually has.
+ *
+ * `compat-preset/` is a maintainer-local bundle: it is linked into a profile
+ * with `dsh plugin add link:…`, marked `private`, and deliberately kept out of
+ * the published package, so a clone or a CI checkout legitimately does not
+ * contain it. That absence must be reported as UNKNOWN — never silently read as
+ * "nothing to check", and never as a pass. (The first publish attempt of 2.4.5
+ * died exactly here: the test read the file unconditionally, so it passed on the
+ * maintainer's machine and threw ENOENT in CI.)
+ * @param files - candidates, defaults to every known patch file.
+ * @returns the existing ones, in the same order.
+ */
+export function presentPatchFiles(files = PRESET_PATCH_FILES) {
+  return files.filter(file => existsSync(file))
+}
+
+/**
+ * Known patch files this checkout lacks, for an explicit UNKNOWN report.
+ * @param files - candidates, defaults to every known patch file.
+ * @returns the missing ones, in the same order.
+ */
+export function missingPatchFiles(files = PRESET_PATCH_FILES) {
+  return files.filter(file => !existsSync(file))
+}
 
 /** Group rows are composition scaffolding, not packages. */
 const GROUP_MODULE = 'cordis:group'
@@ -84,11 +110,11 @@ export function isPackageRoot(name) {
 }
 
 /**
- * Check 1: every row in every shipped patch file names a package root.
- * @param files - patch files to scan; defaults to the shipped two.
+ * Check 1: every row in every present patch file names a package root.
+ * @param files - patch files to scan; defaults to the ones this checkout has.
  * @returns violations, empty when clean.
  */
-export function checkStatic(files = PRESET_PATCH_FILES) {
+export function checkStatic(files = presentPatchFiles()) {
   const violations = []
   for (const file of files) {
     for (const row of rowModules(readFileSync(file, 'utf8'))) {
@@ -197,18 +223,23 @@ function main() {
     return 2
   }
 
-  const violations = checkStatic()
+  const files = presentPatchFiles()
+  for (const file of missingPatchFiles()) {
+    console.log(`UNKNOWN: ${relative(REPO, file)} is not in this checkout (maintainer-local bundle); not checked.`)
+  }
+
+  const violations = checkStatic(files)
   if (violations.length > 0) {
     reportStatic(violations)
     return 1
   }
-  console.log(`All preset rows name package roots (${PRESET_PATCH_FILES.length} patch files).`)
+  console.log(`All preset rows name package roots (${files.length} patch files).`)
   if (staticOnly) return 0
 
   const profileDir = resolveProfileDir(explicit)
   let results
   try {
-    results = checkResolvable(PRESET_PATCH_FILES, profileDir)
+    results = checkResolvable(files, profileDir)
   } catch (error) {
     console.log(`UNKNOWN: cannot resolve rows without a profile at ${profileDir} (${error?.code ?? error}).`)
     return 0

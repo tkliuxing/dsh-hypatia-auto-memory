@@ -9,6 +9,7 @@ import {
   checkResolvable,
   checkStatic,
   isPackageRoot,
+  presentPatchFiles,
   rowModules,
 } from '../scripts/check-preset-rows.mjs'
 
@@ -30,7 +31,9 @@ test('no preset row names a package/tool subpath', () => {
 })
 
 test('the withdrawn per-tool subpath stays withdrawn', () => {
-  for (const file of PRESET_PATCH_FILES) {
+  const present = presentPatchFiles()
+  assert.ok(present.length > 0, 'at least the shipped patch file is present')
+  for (const file of present) {
     const text = read(file)
     // A row, not a mention: the patch file's comment explains the removal by
     // naming the subpath, and that must stay allowed.
@@ -91,18 +94,20 @@ test('the preset still mounts the plugin that registers list_agents', () => {
   )
 })
 
-test('both patch files ship the presets they promise', () => {
-  const files = PRESET_PATCH_FILES.map(file => ({ file, text: read(file) }))
-  const ids = files.flatMap(({ file, text }) => [...text.matchAll(/^\s*id: ([\w-]+)$/gm)].map(m => ({
-    file,
-    id: m[1],
-  })))
-  for (const presetId of ['smart-memory', 'compat-check']) {
-    assert.ok(
-      ids.some(row => row.id === presetId),
-      `preset ${presetId} is declared`,
-    )
+test('the shipped patch file declares the preset users get', () => {
+  assert.match(read(PRESET_PATCH_FILES[0]), /^\s*id: smart-memory$/m)
+})
+
+// `compat-preset/` is the maintainer-local bundle; a clone and a CI checkout do
+// not have it, so its absence is UNKNOWN, not a pass. Reading it unconditionally
+// made this suite pass locally and die with ENOENT on the first 2.4.5 publish.
+test('the compat-check bundle declares its preset, when present', t => {
+  const compat = PRESET_PATCH_FILES[1]
+  if (!existsSync(compat)) {
+    t.skip(`UNKNOWN: ${compat} is not in this checkout (maintainer-local bundle)`)
+    return
   }
+  assert.match(read(compat), /^\s*id: compat-check$/m)
 })
 
 // Check 2 needs an installed dsh; without one the honest answer is UNKNOWN, not
@@ -116,7 +121,7 @@ test('every preset row resolves against the installed dsh, when one is installed
   }
   let results
   try {
-    results = checkResolvable(PRESET_PATCH_FILES, profileDir)
+    results = checkResolvable(presentPatchFiles(), profileDir)
   } catch (error) {
     t.skip(`UNKNOWN: no @deepseek-ai/dsh to resolve against (${error?.code ?? error})`)
     return
