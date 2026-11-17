@@ -50,13 +50,14 @@ export const PRESET_PATCH_FILES = [
 /**
  * The known patch files this checkout actually has.
  *
- * `compat-preset/` is a maintainer-local bundle: it is linked into a profile
- * with `dsh plugin add link:…`, marked `private`, and deliberately kept out of
- * the published package, so a clone or a CI checkout legitimately does not
- * contain it. That absence must be reported as UNKNOWN — never silently read as
- * "nothing to check", and never as a pass. (The first publish attempt of 2.4.5
- * died exactly here: the test read the file unconditionally, so it passed on the
- * maintainer's machine and threw ENOENT in CI.)
+ * `compat-preset/` is committed but deliberately unshipped: it is a maintainer
+ * bundle (marked `private`, installed with `dsh plugin add link:…`) and `files`
+ * in package.json does not list it, so it never reaches a plugin user's tarball.
+ * A checkout can still lack it — an old clone, a sparse one, a branch from
+ * before it was committed — and that absence must read as UNKNOWN, never as
+ * "nothing to check" and never as a pass. (The first 2.4.5 publish died exactly
+ * here: the test read the file unconditionally, so it passed on the maintainer's
+ * machine and threw ENOENT in CI, which had no commit containing it.)
  * @param files - candidates, defaults to every known patch file.
  * @returns the existing ones, in the same order.
  */

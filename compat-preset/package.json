@@ -1,0 +1,12 @@
+{
+  "name": "@local/dsh-compat-check-preset",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local agent preset 兼容性检测 for dsh-hypatia-auto-memory maintainers: a trimmed roster for the scheduled upstream compatibility check",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

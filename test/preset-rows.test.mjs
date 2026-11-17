@@ -94,20 +94,20 @@ test('the preset still mounts the plugin that registers list_agents', () => {
   )
 })
 
-test('the shipped patch file declares the preset users get', () => {
-  assert.match(read(PRESET_PATCH_FILES[0]), /^\s*id: smart-memory$/m)
-})
-
-// `compat-preset/` is the maintainer-local bundle; a clone and a CI checkout do
-// not have it, so its absence is UNKNOWN, not a pass. Reading it unconditionally
-// made this suite pass locally and die with ENOENT on the first 2.4.5 publish.
-test('the compat-check bundle declares its preset, when present', t => {
-  const compat = PRESET_PATCH_FILES[1]
-  if (!existsSync(compat)) {
-    t.skip(`UNKNOWN: ${compat} is not in this checkout (maintainer-local bundle)`)
-    return
+// `compat-preset/` is committed, so both patch files are here in every checkout
+// and CI checks both. A missing file is a deletion, not a checkout shape: fail
+// loudly instead of skipping (the skip this replaced let a deleted bundle drop
+// out of coverage silently). It stays out of the npm tarball — `files` does not
+// list it — so committing it changes nothing for the plugin's users.
+test('both patch files declare the presets they promise', () => {
+  const expected = [
+    { file: PRESET_PATCH_FILES[0], id: 'smart-memory' },
+    { file: PRESET_PATCH_FILES[1], id: 'compat-check' },
+  ]
+  for (const { file, id } of expected) {
+    assert.ok(existsSync(file), `${file} is committed, so it must be in this checkout`)
+    assert.match(read(file), new RegExp(`^\\s*id: ${id}$`, 'm'))
   }
-  assert.match(read(compat), /^\s*id: compat-check$/m)
 })
 
 // Check 2 needs an installed dsh; without one the honest answer is UNKNOWN, not
