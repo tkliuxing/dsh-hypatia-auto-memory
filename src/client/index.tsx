@@ -28,6 +28,8 @@ import { createElement } from 'react'
 import { SettingsCard } from './SettingsCard'
 import type { ConfigShape, SettingsCardSeat } from './SettingsCard'
 import type { LoadConsolidationModelCatalog } from './consolidation-models'
+import { loadModelDirectory } from './model-catalog-remote'
+import type { ModelDirectoryRail } from './model-catalog-remote'
 import { MemoryView } from './MemoryView'
 import { fetchMemory, fetchShelves, summarizeMemory } from './memory-client'
 import type { LoadShelfInventory } from './shelves'
@@ -55,6 +57,14 @@ function releaseApply(): void {
  * settings domain's shared configuration forms (the 0.1.7 successor of the
  * removed `settingsScope` service). Each Remote namespace is its own service,
  * so `remote.session` must be declared here or reading it throws.
+ *
+ * `remote.models` is deliberately NOT declared. The model directory moved to
+ * that namespace in dsh 0.2.3-alpha.4, but the Host mounts it only when it has
+ * an LLM and a default-model service, and no 0.2.2-rc.5 Host has it at all —
+ * declaring it here would keep this plugin from ever applying on the release
+ * line. `loadModelDirectory` reads it with `ctx.get`, which needs no inject
+ * requirement, and falls back to `session.modelCatalog` (see
+ * `model-catalog-remote.ts`).
  */
 export const inject = ['slots', 'configForms', 'locale', 'remote', 'remote.session']
 
@@ -80,14 +90,23 @@ export function apply(ctx: Context): void {
   // without re-registration, exactly as ui-trajectory's does.
   const t = locale.bind(NS)
 
-  const loadModelCatalog: LoadConsolidationModelCatalog = async () => {
-    const response = await ctx.remote.session.modelCatalog()
-    if (!response.ok) throw new Error(`${response.error.code}: ${response.error.message}`)
-    return {
-      groups: response.value.groups,
-      partial: response.value.failures.length > 0,
-    }
-  }
+  // Both seats are read through `ctx.get` rather than `ctx.remote.*`, and per
+  // call rather than captured.
+  //
+  // Per call: each namespace is installed as its own traced service once the
+  // Host advertises it, which can happen after this plugin applies.
+  //
+  // Through `ctx.get`: the typed Context namespaces are a snapshot of ONE dsh
+  // line, while the runtime surface is whatever the connected Host advertises.
+  // A typed read would assert that `session.modelCatalog` exists (rc.5) or that
+  // it does not (0.2.3-alpha.4), and be wrong on the other line — reading the
+  // method and checking it is what actually supports both. `ctx.get` also needs
+  // no inject requirement, which is what keeps a namespace the Host never
+  // provides from parking this plugin forever (rc.5 has no `models` at all).
+  const loadModelCatalog: LoadConsolidationModelCatalog = () => loadModelDirectory({
+    models: ctx.get('remote.models') as ModelDirectoryRail | undefined,
+    session: ctx.get('remote.session') as ModelDirectoryRail | undefined,
+  })
   // The shelf listing comes from the Host's own route family: the 0.1.7
   // settings document only projects plugin Config forms, so the read-only
   // inventory namespace this used to ride can no longer be published.

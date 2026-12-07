@@ -9,16 +9,50 @@
  * configuration did not have.
  */
 
-import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
+/**
+ * One provider and the models it advertises, as far as this card reads it.
+ *
+ * Declared here rather than imported: dsh moved the type between the two
+ * supported lines and exports it from no module common to both. Up to
+ * `0.2.2-rc.5` it comes from `@deepseek-ai/dsh-api-remotes/client` (itself
+ * re-exporting `dsh-api-session-controller/types`); `0.2.3-alpha.4` (commit
+ * `ec439093b5`) empties both of those and serves the directory from the `models`
+ * Remote, exporting the type only from
+ * `@deepseek-ai/dsh-api-settings-controller/types`. Importing from either one
+ * therefore pins this file to one line — the alpha toolchain answered TS2305 —
+ * while a plugin has to compile and run against both.
+ *
+ * The declared surface is exactly what the projections below consume, and the
+ * wire data behind it is validated in `model-catalog-remote.ts`: `groups` is a
+ * list, each entry has an id, a name and a models array. The 0.2.3-alpha.4
+ * shape is otherwise identical and only adds an optional `badge` to a model,
+ * which no projection here reads.
+ */
+export interface CatalogProviderGroup {
+  readonly id: string
+  readonly name: string
+  readonly models: readonly {
+    readonly id: string
+    readonly name: string
+    readonly reasoning?: {
+      readonly efforts: readonly {
+        readonly id: string
+        readonly name: string
+        readonly description?: string
+      }[]
+      readonly defaultEffort?: string
+    }
+  }[]
+}
 
 /**
- * Adapter-owned reasoning metadata for one catalog model. Derived from the
- * catalog type rather than re-declared, so a change upstream cannot drift from
- * what the card renders: `efforts` is the vocabulary the adapter accepts, in its
- * own preferred display order, and `defaultEffort` (optional) is what the
- * adapter materializes when a caller omits an effort.
+ * Adapter-owned reasoning metadata for one catalog model. Taken from the
+ * catalog projection rather than re-declared, so the vocabulary keeps exactly
+ * one definition: `efforts` is what the adapter accepts, in its own preferred
+ * display order, and `defaultEffort` (optional) is what the adapter
+ * materializes when a caller omits an effort.
  */
-export type ConsolidationModelReasoning = NonNullable<ModelProviderGroup['models'][number]['reasoning']>
+export type ConsolidationModelReasoning = NonNullable<CatalogProviderGroup['models'][number]['reasoning']>
 
 /** One exact provider/model route used for a consolidation attempt. */
 export interface ConsolidationModelRoute {
@@ -61,7 +95,7 @@ export interface ReasoningEffortChoice {
 
 /** One catalog response retained by the settings card. */
 export interface ConsolidationModelCatalog {
-  groups: readonly ModelProviderGroup[]
+  groups: readonly CatalogProviderGroup[]
   partial: boolean
 }
 
@@ -182,7 +216,7 @@ export function reasoningEffortChoices(
  * Disappeared routes remain visible so users can remove them deliberately.
  */
 export function consolidationModelCandidates(
-  groups: readonly ModelProviderGroup[],
+  groups: readonly CatalogProviderGroup[],
   stored: readonly ConsolidationModelRoute[],
   selected: ReadonlySet<string>,
 ): ConsolidationModelCandidate[] {
