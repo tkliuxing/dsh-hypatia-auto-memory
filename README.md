@@ -36,7 +36,7 @@ The first call logs which the binary offers
 
 The plugin also needs **dsh ≥ 0.1.7**, and dsh enforces that itself rather than
 this README: the package declares
-`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1"`
+`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.3.0-alpha.1"`
 (the same range also sits under `dsh.engines.dsh` for display), and dsh checks
 every `@deepseek-ai/dsh*` peer against the running version when a bundle is
 installed and again at startup — an older runtime refuses the install instead of
@@ -45,7 +45,9 @@ grants an exact-version exemption when the risk is accepted deliberately. The
 range names each published channel explicitly rather than one open lower bound:
 node-semver admits a prerelease only when the range carries a comparator with the
 same `[major, minor, patch]`, so a bare `>=0.1.7-rc.1` matches no `0.2.x`
-release candidate at all.
+release candidate at all. `^0.3.0-alpha.1` is how the `0.3` line is named: it
+admits `0.3.0-alpha.1`, `0.3.0-rc.1` and `0.3.0` itself, and still stops at
+`0.4.0`, so a new minor has to be declared on purpose rather than inherited.
 
 Every peer the running dsh already supplies — `@deepseek-ai/dsh`,
 `@deepseek-ai/cordis`, and the `dsh-llm` / `dsh-tools` / `dsh-storage-domain`

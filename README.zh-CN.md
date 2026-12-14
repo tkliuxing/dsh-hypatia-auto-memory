@@ -31,13 +31,15 @@ filters yes`）。
 
 本插件还需要 **dsh ≥ 0.1.7**，而且这个下限由 dsh 自己强制执行，不靠本 README：
 包里声明了
-`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1"`
+`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.3.0-alpha.1"`
 （同样的范围也写在 `dsh.engines.dsh` 里，供展示），dsh 在安装 bundle 时、以及每次启动时，
 会把每个 `@deepseek-ai/dsh*` peer 与自身版本比对——运行时太旧会直接拒绝安装，而不是加载
 一个面向它并不具备的 API 写成的插件；确实要接受风险时，用 `dsh plugin allow-version`
 授予精确版本豁免。范围把每条已发布通道逐一写出来，而不是只写一个开放下界：node-semver
 只在区间里存在同 `[major, minor, patch]` 的比较子时才接受预发布版，因此单写
-`>=0.1.7-rc.1` 其实一个 `0.2.x` 候选版都匹配不到。
+`>=0.1.7-rc.1` 其实一个 `0.2.x` 候选版都匹配不到。`0.3` 线用 `^0.3.0-alpha.1` 命名：
+它放行 `0.3.0-alpha.1`、`0.3.0-rc.1` 与正式版 `0.3.0`，同时在 `0.4.0` 处重新拦住，
+新的 minor 必须显式声明，而不是被继承。
 
 凡是运行中的 dsh 已经提供的 peer——`@deepseek-ai/dsh`、`@deepseek-ai/cordis`，以及
 `dsh-llm` / `dsh-tools` / `dsh-storage-domain` 三个服务——都在 `peerDependenciesMeta`
