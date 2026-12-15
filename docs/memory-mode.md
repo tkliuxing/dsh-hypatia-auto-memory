@@ -350,3 +350,28 @@
   MCP→CLI 回退，`transport: 'cli'` 为显式排障。`knowledge-update` 只用于会话节点
   标题原地刷新（只传 `data` 与 `embed: false`，正文取非空 trim；消息 / 摘要 / 工作
   单元仍按名字不可变）。
+- **真机隔离宿主实测（2026-12-15，0.3.0-rc.1 线）**：按
+  `dsh-plugin-sandboxed-verification-rule` 在仓库外快照 + tarball 安装到独立
+  `DSH_HOME` / 独立 `HOME`（hypatia shelf 也为一次性默认 shelf）+ 端口 `34791`，
+  用 `@deepseek-ai/dsh-llm-mock` 的 mock/mock 路由驱动，真机本地 headless Chrome
+  (独立 profile，CDP) 操作真实 Web UI，未使用 3080 实例，也未使用 VM 的 Chrome
+  （`chrome-vm` 的 `127.0.0.1` 是 VM 回环，不是真机）。
+  - `dump-config` 只有 `hypatia-auto-memory` 行，无 `preset-smart-memory`；
+    标准模式会话的 request/header 工具表含 `present`、`hypatia_summarize`、
+    `subagent` 等，system/message 含 `hypatia:memory-discipline` 完整文本；
+    time-context 作为 user 上下文注入。
+  - 空白新会话在发第一条消息前点 composer chip 关闭：chip `aria-pressed=false`、
+    文案「记忆：关」，日志写入 `plugin:dsh-hypatia-auto-memory/memory-mode
+    {enabled:false}` 与成功的 `command/done`；首轮 system/message 仅含关闭声明，
+    没有 recall 种子；hypatia shelf 无该会话 msg-*，progress `lastLoggedSeq` 只
+    前移到 off 边界（无补写）。
+  - 同一会话点开 chip 后再发消息：system 更新为完整纪律文本，shelf 只出现 on 之后
+    的 `msg-*`（off 区间消息未出现），序号从 0 起稠密；`/hypatia-summarize` 在 off
+    时返回 `memory-off` 且 tasks 表为空；刷新页面（resume）后 chip 仍为关。
+  - 验收后的宿主与真机 headless Chrome 进程全部停止：`lsof` 确认 34791/9333
+    无监听，无孤儿进程。
+  - 0.2.3-alpha.4 下限：用该线 npm 包在独立 `DSH_HOME` 安装同一 tarball，
+    `--dump-config` 只列出 `hypatia-auto-memory`（无 smart-memory），并用
+    `npx @deepseek-ai/dsh@0.2.3-alpha.4 web --no-open --port 34792` 起活成功、
+    端口正常监听后停止；该线未配 mock 模型，未跑完整对话 turn（完整 UI turn 在
+    0.3.0-rc.1 线完成）。

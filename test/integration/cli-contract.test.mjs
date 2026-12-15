@@ -185,11 +185,10 @@ test('hypatia CLI contracts the plugin parses', options, async (t) => {
     assert.match(result.stderr, /model unavailable|no embedding provider/i)
   })
 
-  await t.test('the flags the feature probe reads off --help do what the plugin expects', () => {
-    // hypatia-cli.js decides whether to send `--no-embed` and `--exclude-tags`
-    // by their presence in `--help`. On a binary that lists them, the flags
-    // must be accepted and mean what the plugin takes them to mean; on one that
-    // does not, the plugin sends neither, and this test has nothing to check.
+  await t.test('the 4.1.0 floor flags do what the plugin expects', () => {
+    // At the 4.1.0 floor `--no-embed` and `--exclude-tags` are always sent;
+    // there is no --help capability probe. They must be accepted and mean what
+    // the plugin takes them to mean.
     const createHelp = hyp(['knowledge-create', '--help'])
     const similarHelp = hyp(['similar', '--help'])
     assert.equal(createHelp.status, 0)
