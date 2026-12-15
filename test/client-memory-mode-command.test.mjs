@@ -25,6 +25,22 @@ test('sends /memory on or /memory off for the right session and succeeds on a su
   ])
 })
 
+test('accepts the real remote CommandExecution wrapper { commandId, result }', async () => {
+  const commands = {
+    async execute(sessionId, line) {
+      return { ok: true, value: { commandId: 'cmd-1', result: { kind: 'success', text: 'done' } } }
+    },
+  }
+  assert.equal(await executeMemoryModeCommand(commands, 's1', false), null)
+
+  const refusal = {
+    async execute() {
+      return { ok: true, value: { commandId: 'cmd-2', result: { kind: 'error', text: 'no session' } } }
+    },
+  }
+  assert.equal(await executeMemoryModeCommand(refusal, 's1', false), 'no session')
+})
+
 test('missing remote.commands returns the fallback and never throws', async () => {
   assert.equal(await executeMemoryModeCommand(undefined, 's1', false, '切换失败'), '切换失败')
   assert.equal(await executeMemoryModeCommand({}, 's1', false, 'fallback'), 'fallback')

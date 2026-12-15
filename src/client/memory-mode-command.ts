@@ -13,7 +13,7 @@ export interface CommandsRemoteLike {
     line: string,
     attachments: readonly unknown[],
   ): Promise<
-    | { ok: true; value?: { kind: 'success' | 'error'; text?: string } }
+    | { ok: true; value?: { result?: { kind: 'success' | 'error'; text?: string }; kind?: 'success' | 'error'; text?: string } }
     | { ok: false; error: { message: string; code?: string } }
   >
 }
@@ -43,7 +43,10 @@ export async function executeMemoryModeCommand(
       return code === undefined ? message : `${message} (${code})`
     }
     if (result.value === undefined) return `unknown command: ${command}`
-    if (result.value.kind !== 'success') return result.value.text ?? fallback
+    // remote.commands.execute returns a CommandExecution `{ commandId, result }`;
+    // a direct CommandResult `{ kind, text }` is accepted too for doubles.
+    const outcome = result.value.result ?? result.value
+    if (outcome.kind !== 'success') return outcome.text ?? fallback
     return null
   } catch (error) {
     return error instanceof Error ? error.message : String(error)
