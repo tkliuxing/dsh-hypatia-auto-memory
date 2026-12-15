@@ -112,6 +112,8 @@ export function outcomeText(result) {
       return 'Consolidation is turned off (hypatia-auto-memory.consolidation.enabled).'
     case SUMMARIZE_REASON.Unavailable:
       return 'Consolidation is unavailable: no model route is mounted for it.'
+    case SUMMARIZE_REASON.MemoryOff:
+      return `Memory is turned off for ${result.sessionId}. Turn it back on with /memory on before summarising.`
     case SUMMARIZE_REASON.Unknown:
       return `No session "${result.sessionId}" is available to consolidate.`
     default:
@@ -233,7 +235,7 @@ export async function registerSummarizeTool(ctx, { run, status }) {
           reason: {
             type: 'string',
             required: true,
-            description: 'Empty when queued; otherwise disabled, empty, busy, unknown-session or unavailable.',
+            description: 'Empty when queued; otherwise disabled, empty, busy, unknown-session, unavailable or memory-off.',
           },
           fromSeq: { type: 'number', required: true },
           toSeq: { type: 'number', required: true },

@@ -23,9 +23,9 @@ export const SETTINGS_NAMESPACE = 'hypatia-auto-memory'
 export const DEFAULTS = {
   enabled: true,
   binaries: ['hypatia'],
-  // How the plugin itself talks to hypatia: a private `hypatia mcp` process,
-  // or one CLI command per call. A binary without `mcp` falls back to the CLI
-  // on its own (see hypatia-client.js). Applies from the next call.
+  // How the plugin itself talks to hypatia: a private `hypatia mcp` process
+  // (the default), or one CLI command per call (explicit troubleshooting).
+  // There is no silent MCP→CLI fallback; hypatia >= 4.1.0 is required.
   transport: 'mcp',
   // Where every entry this plugin writes — and every lookup it makes — goes.
   // Read when the collector starts, like `enabled`; a committed change
@@ -36,6 +36,10 @@ export const DEFAULTS = {
   // its own connection, never through a tool call. Read when the collector
   // starts, like `enabled`.
   autoApprove: true,
+  // Inject the memory discipline as the `hypatia:memory-discipline` system
+  // prompt section for every preset. Off leaves the session switch, recall,
+  // collection and consolidation untouched — only the discipline text goes away.
+  discipline: true,
   collector: {
     enabled: true,
     maxAssistantChars: 8000,
@@ -157,6 +161,7 @@ export const Config = z.object({
   transport: z.union(['mcp', 'cli']).default(DEFAULTS.transport).volatile(),
   shelf: z.string().pattern(/^\S+$/).default(DEFAULTS.shelf).volatile(),
   autoApprove: z.boolean().default(DEFAULTS.autoApprove).volatile(),
+  discipline: z.boolean().default(DEFAULTS.discipline).volatile(),
   collector: z.object({
     enabled: z.boolean().default(DEFAULTS.collector.enabled),
     maxAssistantChars: z.number().step(1).min(500).default(DEFAULTS.collector.maxAssistantChars),

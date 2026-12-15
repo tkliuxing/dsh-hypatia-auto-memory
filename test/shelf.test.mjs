@@ -360,7 +360,6 @@ test('the shelf setting refuses blank or padded names at parse time', () => {
 /* ---------------------------------------------------------------- recall -- */
 
 function makeRecall({ shelf, preload = true, rows = [] }) {
-  const injected = []
   const subscriptions = []
   const listeners = new Map()
   // Mirrors cordis: any event name is accepted, so a subscription to a name dsh
@@ -378,54 +377,56 @@ function makeRecall({ shelf, preload = true, rows = [] }) {
     status: makeStatus(),
     projectFor: async () => 'demo',
   })
-  const agent = { session: {}, inject: (message) => injected.push(message) }
+  const agent = { session: { snapshotEvents: () => [] } }
   return {
     recall,
     agent,
-    injected,
     subscriptions,
-    // dsh emits `agent/created` with this payload shape since v0.1.6.
-    start: () => listeners.get('agent/created')?.({ agent, source: 'startup' }),
+    // The seed is now injected lazily on the first agent/pre-step, after next().
+    step: async () => {
+      const listener = listeners.get('agent/pre-step')
+      const decision = await listener({ agent, signal: { aborted: false } }, async () => ({
+        kind: 'enter', messages: [],
+      }))
+      return decision
+    },
   }
 }
 
 const seedText = (message) => message.content.map((block) => block.text).join('')
 
 test('the seed names a non-default shelf even with nothing to preload', async () => {
-  const { recall, agent, injected } = makeRecall({ shelf: 'work', preload: false })
-  await recall.preloadRulesAndTaboos(agent)
-  assert.equal(injected.length, 1)
-  assert.match(seedText(injected[0]), /--shelf work/)
+  const { step } = makeRecall({ shelf: 'work', preload: false })
+  const decision = await step()
+  assert.equal(decision.messages.length, 1)
+  assert.match(seedText(decision.messages[0]), /--shelf work/)
 })
 
 test('recall listens for the event dsh actually emits', () => {
   const { subscriptions } = makeRecall({ shelf: DEFAULT_SHELF })
-  assert.ok(subscriptions.includes('agent/created'), `must subscribe to agent/created, got ${subscriptions.join(', ')}`)
-  // The retired name: dsh emitted it up to v0.1.5 and this plugin supports >=0.1.7,
-  // so a listener bound to it would never run and would report nothing.
+  assert.ok(subscriptions.includes('agent/pre-step'), `must subscribe to agent/pre-step, got ${subscriptions.join(', ')}`)
   assert.ok(!subscriptions.includes('agent/session-start'), 'agent/session-start was renamed upstream')
 })
 
-test('a session start injects the preloaded seed through the registered listener', async () => {
+test('a first model step injects the preloaded seed through the registered listener', async () => {
   const rows = [{ name: 'no-main', content: { data: 'Never commit to main.' } }]
-  const { injected, start } = makeRecall({ shelf: DEFAULT_SHELF, rows })
-  start()
-  await new Promise((resolve) => setTimeout(resolve, 10))
-  assert.equal(injected.length, 1, 'the preload is wired to the listener, not only exported')
-  assert.match(seedText(injected[0]), /no-main/)
+  const { step } = makeRecall({ shelf: DEFAULT_SHELF, rows })
+  const decision = await step()
+  assert.equal(decision.messages.length, 1, 'the preload is wired to the listener, not only exported')
+  assert.match(seedText(decision.messages[0]), /no-main/)
 })
 
-test('the default shelf adds no line and no seed when there is nothing to load', async () => {
-  const { recall, agent, injected } = makeRecall({ shelf: DEFAULT_SHELF })
-  await recall.preloadRulesAndTaboos(agent)
-  assert.equal(injected.length, 0)
+test('the default shelf adds no seed when there is nothing to load', async () => {
+  const { step } = makeRecall({ shelf: DEFAULT_SHELF })
+  const decision = await step()
+  assert.equal(decision.messages.length, 0)
 })
 
 test('rules still load alongside the shelf line', async () => {
   const rows = [{ name: 'no-main', content: { data: 'Never commit to main.' } }]
-  const { recall, agent, injected } = makeRecall({ shelf: 'work', rows })
-  await recall.preloadRulesAndTaboos(agent)
-  const text = seedText(injected[0])
+  const { step } = makeRecall({ shelf: 'work', rows })
+  const decision = await step()
+  const text = seedText(decision.messages[0])
   assert.match(text, /--shelf work/)
   assert.match(text, /no-main/)
 })

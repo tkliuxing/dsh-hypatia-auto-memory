@@ -3,10 +3,9 @@
  *
  * `ctx.on` takes any string, so a subscription to an event dsh no longer emits
  * fails silently: the plugin loads, nothing warns, and the work behind that
- * listener simply never runs. That is exactly how the recall seed went dead —
- * `agent/session-start` was renamed to `agent/created` upstream (dsh v0.1.6),
- * and the plugin kept a listener on the retired name for every version it
- * declares support for (>=0.1.7).
+ * listener simply never runs. That is exactly how the recall seed went dead
+ * when `agent/session-start` was renamed upstream; the recall seed now hangs
+ * off the `agent/pre-step` waterfall and that name is pinned here too.
  *
  * `npm run typecheck` (and so `prepublishOnly`) compiles this file against the
  * installed dsh's cordis `Events` interface. A name that does not exist — or one
@@ -47,7 +46,7 @@ type KnownEvents = EventsOf<Context>
  */
 type SubscribedEvents =
   // src/recall.js
-  | 'agent/created'
+  | 'agent/pre-step'
   // src/collector.js
   | 'session/created'
   | 'session/disposed'
@@ -64,7 +63,7 @@ type SubscribedEvents =
  * not a member of `KnownEvents`, so its initializer is rejected by name.
  */
 const subscribedEvents: readonly KnownEvents[] = [
-  'agent/created',
+  'agent/pre-step',
   'session/created',
   'session/disposed',
   'session/event',

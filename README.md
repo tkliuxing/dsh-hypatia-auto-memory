@@ -9,34 +9,40 @@ cascade, and adjudicated work-unit extraction — all on a **dedicated model
 route**, with zero model work in the main session.
 
 Writing is automatic; **reading is the agent's job**, through the bundled
-`hypatia-memory` skill, with the bundled `smart-memory` preset carrying the
-retrieval discipline. That split is deliberate — see *Recall* below.
+`hypatia-memory` skill. The retrieval discipline is injected as the plugin's own
+`hypatia:memory-discipline` system prompt section, so it applies to sessions on
+`standard` or any other preset without a bundled preset. A session-level switch
+(`/memory on|off|status` or the composer chip) can turn the automatic memory
+behavior off for one session. See *Memory discipline and session switch* below.
 
 **This plugin replaces `dsh-hypatia`.** That plugin left the writing to the
 agent, which in practice did not happen: in the deployment this one was written
 for, the model loaded the protocol and still issued a `hypatia` command in one
 recorded session out of fifteen — the one where it was asked to directly. Here
 the protocol is driven from **DSH native events**, and the plugin talks to
-hypatia over its own `hypatia mcp` process on the subprocess service (the CLI,
-with argv arrays, as fallback) — no shell, no tool call, no sandbox
-escalation, no approval prompt. What is still worth having from `dsh-hypatia`
-ships here: auto-approval for the agent's own bash `hypatia` calls, and its
-`hypatia` / `hypatia-dream` skills. Install one or the other, not both.
+hypatia over its own `hypatia mcp` process on the subprocess service (or the
+CLI with argv arrays when `transport: 'cli'` is selected explicitly) — no shell,
+no tool call, no sandbox escalation, no approval prompt. What is still worth
+having from `dsh-hypatia` ships here: auto-approval for the agent's own bash
+`hypatia` calls, and its `hypatia` / `hypatia-dream` skills. Install one or the
+other, not both.
 
 ## Install
 
-Prerequisite: `hypatia` CLI on PATH (or add its basename to `binaries`). A
-build with the `mcp` subcommand (hypatia #20) is used over MCP; an older one
-works through the CLI instead, with one warning at the first call. Two later
-additions are used when the binary has them and skipped when it does not:
-`--no-embed` (hypatia #26) keeps the log layer out of the vector index, and
-`similar --exclude-tags` (#35) keeps it out of the work-unit candidate search.
-The first call logs which the binary offers
-(`hypatia over mcp: no-embed yes, similar filters yes`).
+Prerequisite: **hypatia ≥ 4.1.0** on PATH (or add its basename to `binaries`).
+That is the first release carrying the whole surface this plugin uses:
+`hypatia mcp`, `knowledge-update`, `knowledge-delete`, idempotent
+`statement-create`, `--no-embed` on `knowledge-create` / `statement-create`, and
+`similar --exclude-tags`. Every call checks `hypatia --version` once;
+an older or unreadable binary is refused with a clear
+`hypatia 4.1.0 or newer is required (found …)` error instead of silently
+degrading. There is no MCP→CLI fallback: `mcp` is the default transport, and
+`transport: 'cli'` is the explicit troubleshooting choice (one process per call).
+The plugin no longer probes capabilities at startup.
 
-The plugin also needs **dsh ≥ 0.1.7**, and dsh enforces that itself rather than
-this README: the package declares
-`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.3.0-alpha.1"`
+The plugin also needs **dsh ≥ 0.2.3-alpha.4 (0.2.3 line) or the 0.3 line**, and
+dsh enforces that itself rather than this README: the package declares
+`peerDependencies["@deepseek-ai/dsh"]: "^0.2.3-alpha.4 || ^0.3.0-alpha.1"`
 (the same range also sits under `dsh.engines.dsh` for display), and dsh checks
 every `@deepseek-ai/dsh*` peer against the running version when a bundle is
 installed and again at startup — an older runtime refuses the install instead of
@@ -44,19 +50,20 @@ loading a plugin built for API it does not have, and `dsh plugin allow-version`
 grants an exact-version exemption when the risk is accepted deliberately. The
 range names each published channel explicitly rather than one open lower bound:
 node-semver admits a prerelease only when the range carries a comparator with the
-same `[major, minor, patch]`, so a bare `>=0.1.7-rc.1` matches no `0.2.x`
-release candidate at all. `^0.3.0-alpha.1` is how the `0.3` line is named: it
-admits `0.3.0-alpha.1`, `0.3.0-rc.1` and `0.3.0` itself, and still stops at
-`0.4.0`, so a new minor has to be declared on purpose rather than inherited.
+same `[major, minor, patch]`, so `^0.2.3-alpha.4` names the 0.2.3 line and
+`^0.3.0-alpha.1` names the 0.3 line (alpha, rc and the final release, stopping
+at 0.4.0). The floor is the release that moved the plugin-record helpers into
+`@deepseek-ai/dsh-session-store` and the model catalog onto the `models` Remote;
+older lines are no longer supported.
 
 Every peer the running dsh already supplies — `@deepseek-ai/dsh`,
-`@deepseek-ai/cordis`, and the `dsh-llm` / `dsh-tools` / `dsh-storage-domain`
-services — is marked `optional` in `peerDependenciesMeta`, so that neither npm
-nor a profile installation pulls a copy of its own: the launcher supplies them,
-and two copies of a package whose instances must be shared is how a plugin ends
-up beside the wrong one. dsh ignores the flag — its check reads
-`peerDependencies` alone — so the ranges above are still enforced at install and
-at startup.
+`@deepseek-ai/cordis`, `@deepseek-ai/dsh-session-store`, and the `dsh-llm` /
+`dsh-tools` / `dsh-storage-domain` services — is marked `optional` in
+`peerDependenciesMeta`, so that neither npm nor a profile installation pulls a
+copy of its own: the launcher supplies them, and two copies of a package whose
+instances must be shared is how a plugin ends up beside the wrong one. dsh
+ignores the flag — its check reads `peerDependencies` alone — so the ranges
+above are still enforced at install and at startup.
 
 ```bash
 # from a local checkout (development)
@@ -68,10 +75,10 @@ dsh plugin --profile web add dsh-hypatia-auto-memory
 
 Repeat for other profiles (desktop, dsh-tui). Restart the profile after install.
 
-The browser half — the settings card and the conversation's Memory tab — is
-pre-built in `lib/client.js` and shipped with the
-package. If you edit `src/client/*`, run `npm install && npm run build` in this
-directory to regenerate it; while `pnpm run dev:web` is active in the DSH
+The browser half — the settings card, the composer memory chip and the
+conversation's Memory tab — is pre-built in `lib/client.js` and shipped with
+the package. If you edit `src/client/*`, run `npm install && npm run build` in
+this directory to regenerate it; while `pnpm run dev:web` is active in the DSH
 checkout, client-plugin changes reload without a full page refresh.
 
 **Replacing `dsh-hypatia`:** remove it from the profile and restart.
@@ -90,7 +97,7 @@ A **skill on disk** of the same name — `~/.agents/skills`, `~/.dsh/skills`, a
 custom directory, or a project's `.dsh/skills` / `.agents/skills` — also wins,
 in every agent session. DSH's skill registry is layered per scope: the nearest
 layer's same-name entry wins outright, and rank (project > plugin > user)
-only breaks ties inside one layer. Agent presets (`st`, `standard`, …) mount
+only breaks ties inside one layer. Agent presets (`standard`, …) mount
 their own filesystem skill provider in the preset's layer, nearer to the agent
 than this plugin's global registration. That includes the canonical
 `hypatia-memory` which `hypatia skill install --agent codex` writes to
@@ -100,92 +107,91 @@ renaming its directory in place is not enough, because DSH names a skill by its
 frontmatter `name`. The startup warning names the directory. The skill center shows the global view, so it can list this plugin
 as a skill's provider while sessions load the disk copy.
 
-## Agent preset: smart-memory（长程记忆）
+## Memory discipline and session switch
 
-The bundle ships one agent preset. `cordis.patch.yml` inserts a
-`preset-smart-memory` row declaring `@deepseek-ai/dsh-agent-preset` with
-`config.id: smart-memory`, so the profile's bundle layer is what puts it in the
-agent-preset picker beside the shipped `standard`, `ptc` and `minimal`: install
-the plugin and a memory-first agent is available, with no hand-written profile
-patch.
+**The discipline is plugin-injected, not a preset.** `hypatia-auto-memory`
+registers one independent system prompt section, `hypatia:memory-discipline`,
+immediately after the persona prefix (`order = DEPLOYMENT_PERSONA_PREFIX + 1`,
+`interpolate: false`). Every preset — `standard` and any other — therefore
+carries the memory discipline whenever this plugin is enabled, while the
+preset's own persona and tool roster stay untouched. The text lives in
+`src/discipline.js` and is the old memory-first prompt without its
+`{{model}}` identity sentence (every preset persona already supplies identity);
+the `hypatia-memory` skill still carries the commands and query recipes. Set
+`discipline: false` in the plugin config to omit the section for the whole
+profile.
 
-**It carries the reading half of the split, and nothing else.** Writing here is
-already automatic — logging, consolidation, the session seed. The preset carries
-the discipline the automatic layer cannot: *when* the agent must go and look
-(before planning, at every milestone, when an unfamiliar internal name or a
-familiar-looking bug shows up, before anything destructive — commit, push,
-delete or overwrite, config change, install or upgrade, migration, release —
-whenever the user refers to history, and periodically across a long run), the
-retrieval quality rules (query the concept rather than the user's words;
-`hypatia similar` for ideas and `hypatia search` for exact identifiers; always
-exclude the operational layer), and the one write rule no background pass can
-enforce: a durable rule, taboo or correction the user states is written
-immediately, as `knowledge-update` on an existing entry rather than
-delete-and-recreate.
-
-The persona states *when*; the `hypatia-memory` skill carries *how* — the
-commands, their flags, and the shelf and scope rules. The preset deliberately
-does not restate that protocol or mount it: it is a prompt, not a second
-provider, so load the skill when the work touches memory.
-
-**Tool set.** The `standard` roster with the plan-mode group and `present`
-removed (46 tools on a web profile). Its sub-plugins — `@deepseek-ai/dsh-persona`,
-the `dsh-tool-*` rows, `dsh-skill-filesystem` — come from the dsh installation
-and are deliberately **not** dependencies of this package; the launcher supplies
-them.
-
-**Nothing here mounts the plugin's own machinery.** The preset starts no second
-collector, consolidator, recall listener or auto-approval. Those belong to the
-`hypatia-auto-memory` row above and behave identically whichever preset a session
-runs under, so a session on this preset writes memory exactly like one on
-`standard`.
-
-**Selecting it.** Pick 长程记忆 in the new-session preset picker, or make it the
-default for a surface from the profile's own patch file:
-
-```yaml
-- id: agent-preset-registry
-  name: '@deepseek-ai/dsh-agent-preset-registry'
-  config:
-    selectedDefault: smart-memory
-```
-
-**Replacing a hand-written copy of it.** If you declared this preset yourself
-before it shipped here, delete that copy. The packaged row deliberately reuses
-the row id `preset-smart-memory`, and rows sharing a row id collapse to the later
-one — the profile's patch file is applied *after* every bundle layer, so a
-leftover copy wins and masks the packaged declaration, and the Plugin Manager
-then reports that row as `unaddressable` because its id has two candidate rows.
-Two *distinct* rows declaring one `config.id` fail the other way, with `Duplicate
-agent preset: smart-memory` from the registry. A comment where the row used to be
-is enough.
-
-**Rows name packages, never tools.** Every row in `config.plugins` is a loader
-entry whose `name` must resolve as a module, so it has to be a package root:
-`@deepseek-ai/dsh-tool-subagent-control`, not
-`@deepseek-ai/dsh-tool-subagent-control/list-agents`. dsh 0.2.1 stopped
-publishing per-tool subpath exports (upstream commit `4df09d37d5`, 2026-10-17,
-*register shared control tools together*), so a `包名/工具名` row fails to import,
-its fiber never starts, and **every** session created on this preset dies with:
+**Session switch.** The state is one ignorable plugin record appended to the
+session log:
 
 ```
-agent-preset/invalid: <row id> (@scope/package/tool): never started
+plugin:dsh-hypatia-auto-memory/memory-mode   { enabled: boolean }
 ```
 
-That is what 2.4.4 shipped — one stale `tool-subagent-list-agents` row left over
-from the per-tool era — and 2.4.5 removes it. The tool itself did not go
-anywhere: the control plugin's `apply()` registers `send_message`,
-`interrupt_agent` and `list_agents` together, so the single plugin row above
-covers all three. Two guards keep it that way: `test/preset-rows.test.mjs` fails
-on any row that is not a package root, and after upgrading dsh you can resolve
-every row against the installed host with
+No record means **on**. The last valid record wins; `{enabled}` is an absolute
+value, invalid payloads are ignored rather than guessed. Resume and fork inherit
+the record with the log prefix. A freshly spawned subagent has no inherited
+prefix, so it writes one record captured from the parent's effective mode at
+creation; a seeded fork carries the records already. An explicit record on a
+child (set with `/memory`) overrides inheritance, and an uncarried fresh child
+follows its live parent.
 
-```sh
-node scripts/check-preset-rows.mjs
-```
+- **Slash command:** `/memory off`, `/memory on`, `/memory status` (no
+  argument also reports status). It is registered on the host command service
+  and never sends a model turn. Setting the value the session already has is a
+  no-op and appends no record.
+- **Composer chip:** a control in `conversation.input.left`, the same row as
+  permission and plan controls, rendered for blank hero sessions too. It reads
+  the `hypatiaMemoryMode` session projection (wire view `{ enabled: boolean }`)
+  and calls `remote.commands.execute(sessionId, '/memory off' | '/memory on',
+  [])` — the same path a typed command takes. It shows pending while in flight,
+  keeps the old state on failure and exposes the error; no lasting optimistic
+  state. If the projection is absent the chip renders nothing; if
+  `remote.commands` is missing it reports a failure instead of crashing.
+- **Off means off:** the discipline section becomes an explicit revocation
+  sentence (not an empty string, so previously admitted instructions are clearly
+  withdrawn); recall preloading is skipped (the seed is injected lazily on the
+  first `agent/pre-step`, by the mode at that moment, and once per session);
+  the collector writes no `msg-*`/`sum-*`/`wu-*`; off intervals advance the
+  watermark only and are never backfilled after `/memory on`; queued
+  consolidation/cascade/session-node tasks for a session switched off are dropped
+  at dequeue (an already-running one may finish); `hypatia_summarize` and
+  `/hypatia-summarize` refuse with reason `memory-off`.
+- **Off does not erase anything:** already written memories stay, an already
+  injected recall seed is not withdrawn, and the `/memory` command and chip stay
+  usable (otherwise there would be no way back on). Manual `hypatia` CLI calls
+  by the agent are not blocked — that would need tool-level restrictions, a
+  separate layer.
+- **Precedence:** deployment `enabled`, subsystem switches
+  (`collector.enabled`, `recall.enabled`, `preloadRulesTaboos`,
+  `consolidation.enabled`) and the session mode combine with AND.
 
-It prints `UNKNOWN` (not a pass) when there is no installed dsh to resolve
-against.
+## Upgrading to 3.0.0
+
+3.0.0 is a breaking release. The `smart-memory` (长程记忆) agent preset is gone
+and the supported dsh range moved up.
+
+1. **The bundled `smart-memory` preset was removed.** Memory discipline is now
+   the plugin-injected `hypatia:memory-discipline` section, present on
+   `standard` or any other preset; no preset needs to be selected.
+2. **Before upgrading**, change `selectedDefault` (and/or `default`, if set) in
+   your profile's `agent-preset-registry` from `smart-memory` to `standard` (or
+   delete the line to use the host default). Leaving it as `smart-memory` makes
+   new-session creation fail with `agent-preset/not-found`.
+3. **Sessions recorded with `agentPreset: smart-memory`** also fail with
+   `agent-preset/not-found` when resumed or rebuilt. That is a known breaking
+   cost; no migration for those sessions is provided.
+4. **Delete any hand-written `preset-smart-memory` override** from your profile
+   patch (if you added one for a local fix). Nothing in the bundle shadows or
+   merges with it anymore; leaving it behind names a preset row the bundle no
+   longer supplies.
+5. **Memory data is unaffected.** Entries already in the hypatia shelf are not
+   deleted or rewritten. `present` is part of the standard roster; no preset
+   patch is needed for IM file delivery.
+6. **Version floors changed:** dsh is supported on `^0.2.3-alpha.4 ||
+   ^0.3.0-alpha.1` only (lower lines are refused by dsh's peer check), and
+   hypatia must be ≥ 4.1.0 (checked at startup/first call; older binaries get
+   an explicit version error). See *Install* for details.
 
 ## How it works
 
@@ -204,7 +210,7 @@ collect fiber dispose ──▶ the same flush for every session still open, per
                      consolidation backfill)
 explicit request ──▶ /hypatia-summarize (no model turn) | hypatia_summarize |
                      the Memory tab button ──▶ the same consolidate task, thresholds waived
-agent/created ──▶ rules/taboos inject()
+agent/pre-step ──▶ rules/taboos seed appended to the step (lazy, once, mode-gated)
 ```
 
 - **Transport** is a private `hypatia mcp` process: JSON-RPC over stdio on the
@@ -418,13 +424,17 @@ agent/created ──▶ rules/taboos inject()
   becomes knowledge. A composition without `sessionPersistence` behaves as
   before: the task waits.
 
-- **Recall** preloads project/global rules and taboos at session start. Nothing
-  else is pushed, except one line naming the shelf when it is not `default`, so
-  the agent's own `hypatia` calls look where the plugin writes. Retrieval is the agent's job through the bundled skill, which
-  is what [`memory-nolinear.md`](https://github.com/MarchLiu/hypatia/blob/main/docs/memory-nolinear.md)
-  prescribes for agents that hold context and can call tools; the previous
-  per-turn injector also vetoed DSH's own runtime context section by returning
-  from `agent/pre-step` without calling `next()`.
+- **Recall** preloads project/global rules and taboos lazily on the session's
+  first `agent/pre-step`, once per session, by the memory mode at that moment.
+  The seed is appended to the step's messages after `await next()`, so the
+  waterfall (including DSH's own runtime-context section) still runs; a session
+  off at its first step receives no seed, and a fork that carries a seed in its
+  prefix is not seeded again. Nothing else is pushed, except one line naming
+  the shelf when it is not `default`, so the agent's own `hypatia` calls look
+  where the plugin writes. Retrieval is the agent's job through the bundled
+  skill, which is what
+  [`memory-nolinear.md`](https://github.com/MarchLiu/hypatia/blob/main/docs/memory-nolinear.md)
+  prescribes for agents that hold context and can call tools.
 
 - **Auto-approve** answers the approval request for the agent's own bash
   `hypatia` calls, and only those: the executable word must be a trusted
@@ -515,18 +525,16 @@ agent/created ──▶ rules/taboos inject()
 
 ## Configuration
 
-The plugin's cordis `Config` is its configuration form. dsh ≥ 0.1.7 projects a
+The plugin's cordis `Config` is its configuration form. dsh projects a
 plugin's Config schema onto the sidebar's **Plugins** page, and the card renders
-on this bundle's own page there; a deployment whose profile renders no Plugins
-page gets the same card as a tab under **Settings → Built-in plugins**. The card
-takes whichever seat exists and moves between them without ever appearing twice
-(`src/client/plugin-card-seat.ts`). On the bundle's own page it starts folded to
-its header, because that page already names the plugin; as a Settings tab it
-starts open. Folding keeps staged edits, but nothing is written before Save and
-leaving the page drops them. Every field below applies on
-save, without a profile reload. Stored as the plugin entry's `config:` in the
-profile patch; a pre-0.1.7 `settings.yaml` section is imported once on first
-launch. All fields optional, defaults shown. A blank consolidation route is
+on this bundle's own page there through the keyed `plugins.bundle.config` seat
+(`src/client/plugin-card-seat.ts`); the old Settings-tab fallback belonged to a
+package not published on supported dsh versions and was removed in 3.0.0. The
+card starts folded to its header because that page already names the plugin.
+Folding keeps staged edits, but nothing is written before Save and leaving the
+page drops them. Every field below applies on save, without a profile reload.
+Stored as the plugin entry's `config:` in the profile patch. All fields
+optional, defaults shown. A blank consolidation route is
 refused on save; a duplicate one is dropped at runtime with a warning.
 
 **`consolidation.models` is a priority order, not a rotation.** A task's first
@@ -552,9 +560,10 @@ provider I/O.
 hypatia-auto-memory:
   enabled: true
   binaries: [hypatia]
-  transport: mcp                 # or cli; a binary without `mcp` falls back to cli
+  transport: mcp                 # or cli (explicit troubleshooting; no automatic fallback)
   shelf: default                 # where every entry goes; read at startup (see below)
   autoApprove: true              # approve the AGENT's plain `hypatia …` bash calls
+  discipline: true               # inject hypatia:memory-discipline into every preset's prompt
   collector:
     enabled: true
     maxAssistantChars: 8000      # per-message cap before truncation marker
@@ -608,10 +617,9 @@ The cordis config block on the bundle row only carries skill packaging:
 
 `enabled`, `shelf` and `autoApprove` are read when the collector starts, so
 saving a change to any of them restarts the collector (queue drained, state
-re-opened); every other switch applies in place. The same restart is what
-applies an imported pre-0.1.7 `settings.yaml`: dsh imports it only after every
-plugin has started, and the collector itself waits for that point before it
-starts, so it rarely runs on the defaults at all.
+re-opened); every other switch applies in place. `discipline` is live: turning
+it off makes the section contribute no text on the next assembly without
+affecting the session switch, recall, collection or consolidation.
 
 ### Choosing the shelf
 
@@ -734,27 +742,26 @@ Deliberate, and worth knowing before you rely on them:
 - **No `session-<id>` node without a host summary.** The protocol forbids
   inventing one, and DSH emits no session-summary event of its own; the node is
   built from a `session/title` or `compaction/summary` when one appears.
-- **The plugin does not use `knowledge-update` yet.** hypatia gained it in #20
-  (it keeps `created_at`, discards the old vector and re-embeds on the next
-  flush), but older binaries lack it, so the plugin still never edits an entry
-  in place: a second session title does not replace the first, and a work unit
-  is never rewritten.
+- **In-place updates are limited to the session node.** `writer.writeSessionNode`
+  calls `knowledge-update` when a later host title or compaction summary
+  differs from the stored `session-<id>` body, keeping `created_at`, tags and
+  scopes and passing only `data` plus `embed: false`. Messages, span summaries
+  and work units stay immutable by name: their names are derived from their
+  content or window, and a duplicate is skipped rather than rewritten.
 - **`knowledge-update --data=""` empties the body, and nothing rolls it back.**
   hypatia stores what it is given and answers `Updated knowledge: <name>` either
   way — tags, scopes and `created_at` survive, the text does not, and a
-  whitespace-only payload is the same accident (measured on 4.0.0). The plugin
-  never calls the command (see above), but an agent writing a rule by hand does,
-  and the way memory is lost is a `--data="$(cat …)"` whose file was never
-  written. The guard therefore lives in the instruction layer: the
-  `hypatia-memory` skill and the `smart-memory` preset both say to verify the
-  payload is non-blank, pass it, then read the entry back with `knowledge-get`.
+  whitespace-only payload is the same accident (measured on 4.0.0). The
+  plugin's own update path only sends a non-blank trimmed title, and the
+  `hypatia-memory` skill still tells the agent to verify a payload is non-blank,
+  pass it, then read the entry back with `knowledge-get` before updating a rule
+  by hand.
 - **Duplicate `knowledge-create` is detected by error text.** hypatia has no
   upsert for knowledge entries, so `hypatia-cli.js` recognises
   `UNIQUE constraint failed:` / `duplicate key` to make a replay idempotent.
-  `statement-create` has been idempotent on its own since hypatia #20 (a repeat
-  exits 0 with `Statement already exists`); on an older binary the same
-  error-text path covers it. The matching is confined to one function, and
-  `test/integration` accepts either statement behaviour.
+  `statement-create` is idempotent on its own at the 4.1.0 floor (a repeat
+  exits 0 with `Statement already exists`). The matching is confined to one
+  function.
 - **What was embedded stays embedded.** The log layer opts out of the vector
   index at write time, so entries and edges written before this version, or by
   a hypatia without `--no-embed`, keep their vectors and keep surfacing in
@@ -799,7 +806,7 @@ Deliberate, and worth knowing before you rely on them:
 ```
 dsh-hypatia-auto-memory/
 ├── package.json          # bundle + client manifest, deps
-├── cordis.patch.yml      # bundle layer: the plugin row + the smart-memory preset
+├── cordis.patch.yml      # bundle layer: the plugin row only (no preset in 3.0.0)
 ├── tsconfig.json         # browser TS/TSX type-check config
 ├── tsconfig.build.json   # declaration emit for client bundle
 ├── tsdown.config.ts      # browser CJS factory build
@@ -811,7 +818,7 @@ dsh-hypatia-auto-memory/
 │   ├── collector.js      # session/event filtering, ledger, backfill
 │   ├── content-policy.js # redaction, dates, caps, slugs (pure)
 │   ├── queue.js          # durable per-session queue with retry/dispose
-│   ├── hypatia-client.js # transport switch: MCP, CLI fallback
+│   ├── hypatia-client.js # transport switch: MCP or explicit CLI, version floor
 │   ├── hypatia-mcp.js    # private `hypatia mcp` connection + result mapping
 │   ├── hypatia-cli.js    # argv-only subprocess wrapper
 │   ├── writer.js         # idempotent get-before-create writes
@@ -821,16 +828,22 @@ dsh-hypatia-auto-memory/
 │   ├── memory-status.js  # per-session fold of the two state tables (pure)
 │   ├── memory-api.js     # Memory tab + shelf listing; its one write route too
 │   ├── on-demand.js      # /hypatia-summarize + the hypatia_summarize tool
-│   ├── recall.js         # rules/taboos preload at session start
+│   ├── discipline.js     # hypatia:memory-discipline section + on/off text
+│   ├── memory-mode.js    # session memory-mode record fold, ranges, tracker
+│   ├── memory-command.js # /memory on|off|status command
+│   ├── memory-projection.js # hypatiaMemoryMode session projection
+│   ├── recall.js         # lazy first-step rules/taboos seed
 │   ├── auto-approve.js   # approves the agent's own plain bash hypatia calls
 │   ├── skills.js         # bundled skill registration (never shadows another provider)
 │   ├── status.js         # counters + structured logging
-│   └── client/           # settings card + Memory tab
+│   └── client/           # settings card + Memory tab + composer memory chip
 │       ├── index.tsx     # client plugin entry + slot registration
 │       ├── SettingsCard.tsx
+│       ├── MemoryModeChip.tsx # conversation.input.left session memory switch
+│       ├── memory-mode-command.ts # chip's /memory command execution helper
 │       ├── MemoryView.tsx     # the Memory tab body
 │       ├── memory-client.ts   # its fetch + merge rules (pure)
-│       ├── plugin-card-seat.ts # card seat: official Plugins page, else Settings tab
+│       ├── plugin-card-seat.ts # card seat: official Plugins page keyed seat
 │       ├── shelves.ts    # shelf dropdown choices (listing from the /shelves route)
 │       └── slot-contract.ts
 ├── lib/

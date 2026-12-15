@@ -15,7 +15,8 @@
  */
 
 import { absolutizeDates, blocksToText, eventDate, redactSecrets } from './content-policy.js'
-import { countLoggableMessages, isCompactionReplacement, isLoggableMessage, withdrawnSeqs } from './collector.js'
+import { countModeLoggableMessages, isCompactionReplacement, isLoggableMessage, withdrawnSeqs } from './collector.js'
+import { eventsInRanges, loggableRanges } from './memory-mode.js'
 import { messageName, summaryName } from './writer.js'
 import { EMPTY_PROGRESS, advanceProgress } from './progress.js'
 import { TaskDeferredError } from './queue.js'
@@ -105,6 +106,8 @@ export const SUMMARIZE_REASON = Object.freeze({
   Unknown: 'unknown-session',
   /** No consolidation half is mounted, so nothing can run (no model route). */
   Unavailable: 'unavailable',
+  /** Memory is switched off for this session (/memory off). */
+  MemoryOff: 'memory-off',
 })
 
 /** Distinguishes permanent failures (no retry value) from transient ones. */
@@ -383,7 +386,7 @@ export function parseConsolidationOutput(raw, maxWorkUnits) {
  * }} deps - `reasoning` is shared with the cascade (index.js) so both executors
  * read one capability cache and warn once; absent, this instance builds its own.
  */
-export function createConsolidator({ queue, progress, sessions, llm, cli, writer, getConfig, status, modelLog = NULL_MODEL_LOG, reasoning, projectFor }) {
+export function createConsolidator({ queue, progress, sessions, llm, cli, writer, getConfig, status, modelLog = NULL_MODEL_LOG, reasoning, projectFor, modeOf = () => true }) {
   let warnedNoRoute = false
   // The capability cache is per instance and lives as long as it does; a profile
   // reload rebuilds both. See reasoning.js for why an unverifiable or undeclared
@@ -436,6 +439,7 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
       status.warn(`consolidation deferred for ${sessionId}: session not live`)
       return { resetTokens: false, advanceCheckpoint: false }
     }
+    if (!modeOf(session)) return { resetTokens: false, advanceCheckpoint: false }
     const span = await enqueueSpan(sessionId, session)
     if (span === undefined) {
       return { resetTokens: false, advanceCheckpoint: false }
@@ -573,6 +577,7 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
    *   or undefined when there is nothing to cut.
    */
   async function enqueueSpan(sessionId, session) {
+    if (!modeOf(session)) return undefined
     const current = progress.get(sessionId) ?? EMPTY_PROGRESS
     const fromSeq = consolidationStart(current, session)
     const toSeq = Math.min(session?.seq ?? 0, current.lastLoggedSeq)
@@ -609,6 +614,7 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
   async function onSessionEnd(sessionId, session) {
     const config = getConfig()
     if (config.enabled === false || config.consolidation.enabled === false) return false
+    if (!modeOf(session)) return false
     const span = await enqueueSpan(sessionId, session)
     if (span === undefined) return false
     status.info(`consolidation scheduled at session end: ${sessionId} [${span.fromSeq}, ${span.toSeq})`)
@@ -646,6 +652,9 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
     if (session === undefined) {
       status.warn(`consolidation requested for ${sessionId}, but the session is not available`)
       return { sessionId, queued: false, reason: SUMMARIZE_REASON.Unknown, fromSeq: 0, toSeq: 0 }
+    }
+    if (!modeOf(session)) {
+      return { sessionId, queued: false, reason: SUMMARIZE_REASON.MemoryOff, fromSeq: 0, toSeq: 0 }
     }
     const current = progress.get(sessionId) ?? EMPTY_PROGRESS
     const fromSeq = consolidationStart(current, session)
@@ -691,6 +700,9 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
     if (session === undefined) {
       throw new TaskDeferredError(`session ${task.sessionId} is not loaded; deferred until it is`)
     }
+    // A queued consolidation for a session switched off before it ran is
+    // dropped at dequeue time; an already-running one is allowed to finish.
+    if (!modeOf(session)) return
     // Clamped here as well as at scheduling time: a task persisted by an older
     // build may still carry a range reaching into a fork's inherited prefix.
     const inherited = session.inheritedEventCount ?? 0
@@ -701,7 +713,9 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
       }))
       return
     }
-    const events = session.snapshotEvents(fromSeq, task.toSeq)
+    const fullLog = session.snapshotEvents()
+    const modeRanges = loggableRanges(fullLog, fromSeq, task.toSeq)
+    const events = eventsInRanges(session.snapshotEvents(fromSeq, task.toSeq), modeRanges)
     const now = new Date()
     const before = fromSeq > 0 ? session.snapshotEvents(fromSeq - 1, fromSeq)[0] : undefined
     // Read the markers to `session.seq` rather than to `task.toSeq`: a marker's
@@ -839,7 +853,7 @@ export function createConsolidator({ queue, progress, sessions, llm, cli, writer
     // probing hypatia for each one. That only holds because `fromSeq` never
     // precedes the prefix: counting from inside it would restart the ordinals
     // at 0 and name the parent's messages after the child's.
-    let itemIndex = countLoggableMessages(session.snapshotEvents(inherited, fromSeq))
+    let itemIndex = countModeLoggableMessages(fullLog, inherited, fromSeq)
     const items = []
     for (const event of events) {
       if (!isLoggableMessage(event)) continue

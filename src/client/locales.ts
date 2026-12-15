@@ -115,6 +115,12 @@ export const zh = {
   memoryCopiedCode: '已复制',
   memoryFootnotes: '脚注',
   memoryTruncated: '内容超出展示上限，较早的条目或过长的正文已被截断。',
+  memoryChipOn: '记忆：开',
+  memoryChipOff: '记忆：关',
+  memoryChipOnAria: '本会话长期记忆已开启，点击关闭',
+  memoryChipOffAria: '本会话长期记忆已关闭，点击开启',
+  memoryChipTitle: '会话级长期记忆开关：关闭后本会话不注入纪律、不自动记录、不预载规则/禁忌；已写入的记忆保留，手动调用 hypatia CLI 不受限。',
+  memoryChipError: '切换失败',
   memoryHint: '诊断视图：原始 msg-* 对话正文不在此显示，需要时让 Agent 通过 hypatia 检索。状态每 5 秒重读一次；「状态更新于」是宿主最近一次看到这些状态发生变化的时间（首次读取也算一次），不变说明这段时间没有新进展。两个条数都按会话日志的事件序号计（含工具调用，不是消息条数），所以它们之差就是还没总结的部分。',
 } as const satisfies Record<string, string>
 
@@ -233,5 +239,11 @@ export const en = {
   memoryCopiedCode: 'Copied',
   memoryFootnotes: 'Footnotes',
   memoryTruncated: 'Content exceeded the display cap: earlier entries or over-long bodies were cut.',
+  memoryChipOn: 'Memory: on',
+  memoryChipOff: 'Memory: off',
+  memoryChipOnAria: 'Long-term memory is on for this session; click to turn it off',
+  memoryChipOffAria: 'Long-term memory is off for this session; click to turn it on',
+  memoryChipTitle: 'Session-level long-term memory switch: when off, this session injects no discipline, logs nothing and preloads no rules/taboos. Memories already written stay; manual hypatia CLI calls are not blocked.',
+  memoryChipError: 'Toggle failed',
   memoryHint: 'Diagnostic view: raw msg-* conversation text is not shown here — ask the agent to retrieve it through hypatia. Status is re-read every 5 seconds; the timestamp is when the Host last saw that state change (the first read counts as one), so an unchanged one means nothing new happened. Both counts index the session log\'s event sequence (tool calls included, not messages), so their difference is what is left to summarise.',
 } satisfies Record<AutoMemoryLocaleKey, string>

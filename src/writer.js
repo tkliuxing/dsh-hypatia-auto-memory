@@ -35,19 +35,6 @@ const OPERATIONAL_TAGS = new Set(['message', 'session', 'hypatia-dream-run'])
  */
 export const EXCLUDED_TAGS = Object.freeze([...OPERATIONAL_TAGS, 'summary'])
 
-/**
- * How many rows to ask `similar` for per candidate actually wanted, on a
- * binary whose `similar` cannot exclude tags.
- *
- * There the operational layer is ranked along with everything else, outnumbers
- * knowledge on an active shelf, and ranks nearer, so the fetch has to absorb
- * it. Four covers the measured 7-in-10 ratio with room to spare.
- */
-const CANDIDATE_OVERSAMPLE = 4
-
-/** Upper bound on one oversampled fetch — rows travel back through the CLI. */
-const CANDIDATE_FETCH_CEILING = 40
-
 /** Name of a hypatia row: `similar`/query rows carry `name`, `search` rows `key`. */
 function rowName(row) {
   return typeof row?.name === 'string' ? row.name
@@ -117,26 +104,6 @@ export function summaryName(sessionId, fromSeq, toSeq) {
  */
 export function createWriter(cli, { status, adjudicate }) {
   /**
-   * Whether this shelf can delete at all, warned about once.
-   *
-   * `knowledgeDelete` is a capability, not part of the baseline: a hypatia from
-   * before `knowledge-delete` existed (hypatia #22), or an MCP server without
-   * the tool, answers `features()` false. A withdrawal is then skipped instead
-   * of retracted — the message is still never written again, because the
-   * decision is anchored on the log range rather than on state this plugin
-   * keeps, so the only cost is one entry left for the user to remove by hand.
-   */
-  let warnedNoDelete = false
-  async function canRetract() {
-    const { deleteKnowledge } = await cli.features()
-    if (deleteKnowledge === false && warnedNoDelete === false) {
-      warnedNoDelete = true
-      status.warn('withdrawn messages cannot be retracted: this hypatia has no knowledge-delete, so they are skipped instead of removed')
-    }
-    return deleteKnowledge !== false
-  }
-
-  /**
    * Take back one message the user withdrew.
    *
    * Get before delete, because the entry usually does not exist yet: a
@@ -156,7 +123,6 @@ export function createWriter(cli, { status, adjudicate }) {
     const name = messageName(sessionId, index)
     const existing = await cli.knowledgeGet(name)
     if (existing.found === false) return { name, retracted: false }
-    if ((await canRetract()) === false) return { name, retracted: false }
     const removed = await cli.knowledgeDelete(name)
     if (removed) status.count('retracted')
     return { name, retracted: removed === true }
@@ -171,8 +137,7 @@ export function createWriter(cli, { status, adjudicate }) {
    * path — `docs/memory-nolinear.md` has precise recall drill down from a
    * summary along `summary` edges — and embedded, a raw message outranks the
    * knowledge distilled from it, because it holds the very words. It stays
-   * stored and full-text searchable; only the vector is not made. On a binary
-   * without `--no-embed` the flag is dropped by the transport.
+   * stored and full-text searchable; only the vector is not made.
    *
    * @param {{sessionId: string, index: number, markdown: string, project: string,
    *          withdrawn?: boolean}} entry - `withdrawn` marks a message a
@@ -252,9 +217,11 @@ export function createWriter(cli, { status, adjudicate }) {
    * without one is simply skipped rather than given an invented summary
    * (`skills/hypatia-memory/SKILL.md`, "do not fabricate session summaries").
    *
-   * This writer never rewrites a session node: the plugin does not use
-   * `knowledge-update` on the log layer, so a second title cannot replace the
-   * first — the original stands and the caller is told nothing was written.
+   * A second host title (or a later compaction summary) refreshes the node in
+   * place with `knowledge-update`, keeping its `created_at`, tags and scopes.
+   * The title is the one log-layer entry that is rewritten: messages and
+   * summaries are immutable by name, while the session node is the host's
+   * current name for the conversation.
    *
    * Node and `belongTo` edges are written `embed: false`, as the messages are:
    * the node is bookkeeping for the traversal, and its title is what
@@ -271,17 +238,29 @@ export function createWriter(cli, { status, adjudicate }) {
   async function writeSessionNode({ sessionId, markdown, project, linkFrom = 0, linkTo = 0, skip }) {
     const name = sessionNodeName(sessionId)
     const existing = await cli.knowledgeGet(name)
+    const text = markdown.trim()
+    let written = false
     if (existing.found) {
-      status.count('duplicate')
-    } else if (markdown.trim() === '') {
+      if (text !== '') {
+        const current = typeof existing.content?.data === 'string' ? existing.content.data : ''
+        if (current.trim() !== text) {
+          await cli.knowledgeUpdate(name, { data: text, embed: false })
+          status.count('updated')
+          written = true
+        } else {
+          status.count('duplicate')
+        }
+      }
+    } else if (text === '') {
       // The log path calls in with no text purely to settle owed `belongTo`
       // edges. If the node has since been deleted, recreating it empty would
       // fabricate the session summary the protocol forbids inventing — so leave
       // it absent and drop the edges with it.
       return { name, written: false, links: 0 }
     } else {
-      await cli.knowledgeCreate(name, { data: markdown, tags: ['session'], scopes: [project], embed: false })
+      await cli.knowledgeCreate(name, { data: text, tags: ['session'], scopes: [project], embed: false })
       status.count('written')
+      written = true
     }
     let links = 0
     for (let index = linkFrom; index < linkTo; index += 1) {
@@ -289,7 +268,7 @@ export function createWriter(cli, { status, adjudicate }) {
       await cli.statementCreate(messageName(sessionId, index), 'belongTo', name, { scopes: [project], embed: false })
       links += 1
     }
-    return { name, written: existing.found === false, links }
+    return { name, written, links }
   }
 
   /**
@@ -303,20 +282,14 @@ export function createWriter(cli, { status, adjudicate }) {
    */
   async function findCandidates(unit, name, { maxDistance, limit }) {
     try {
-      // The operational layer is excluded IN the query where the binary allows
-      // it (hypatia #35), and over-fetched around where it does not. It is the
-      // majority of an active shelf (101 of 183 knowledge entries on the
-      // profile this was measured on) and it scores CLOSER than real knowledge
-      // — a raw `msg-*` holds the very words of the conversation the unit was
-      // extracted from. Measured: 7 of the nearest 10 rows were operational, so
-      // asking for 5 and filtering afterwards left one candidate, often none,
-      // and adjudication silently degraded to "no relationship" on every write.
-      // Entries this plugin now writes `embed: false` are not ranked at all,
-      // but a shelf holds what earlier versions and other writers embedded.
-      const { similarFilters } = await cli.features()
+      // The operational layer is excluded IN the query (hypatia 4.1.0+):
+      // it is the majority of an active shelf and scores CLOSER than real
+      // knowledge — a raw `msg-*` holds the very words of the conversation the
+      // unit was extracted from. Entries written `embed: false` are not ranked
+      // at all, but a shelf still holds what earlier writers embedded.
       const rows = await cli.similar(`${unit.title}\n${unit.content}`.slice(0, 500), {
         target: 'knowledge',
-        limit: similarFilters ? limit : Math.min(limit * CANDIDATE_OVERSAMPLE, CANDIDATE_FETCH_CEILING),
+        limit,
         excludeTags: EXCLUDED_TAGS,
       })
       // The name-prefix half of `isOperationalRow` still applies: a tag filter

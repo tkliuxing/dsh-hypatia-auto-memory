@@ -44,37 +44,13 @@ const STDERR_MAX_BYTES = 64 * 1024
 export const REQUIRED_TOOLS = Object.freeze([
   'knowledge_get',
   'knowledge_create',
+  'knowledge_update',
+  'knowledge_delete',
   'statement_create',
   'search',
   'similar',
   'query',
 ])
-
-/**
- * What a server can do beyond REQUIRED_TOOLS, read off the schemas in its
- * `tools/list`. Every tool declares `additionalProperties: false`, so an
- * argument a server does not list fails the call as a validation error rather
- * than being ignored — which is why the plugin asks first instead of trying.
- * The names mirror hypatia-cli.js's `features()`.
- *
- * @param {Array<{name?: string, inputSchema?: {properties?: object}}>} tools
- * @returns {{noEmbed: boolean, similarFilters: boolean, deleteKnowledge: boolean}}
- */
-export function featuresOf(tools) {
-  const accepts = (name, argument) => Object.hasOwn(
-    tools.find((tool) => tool?.name === name)?.inputSchema?.properties ?? {},
-    argument,
-  )
-  return {
-    noEmbed: accepts('knowledge_create', 'embed') && accepts('statement_create', 'embed'),
-    similarFilters: accepts('similar', 'exclude_tags'),
-    // Presence, not schema: `knowledge_delete` takes nothing this client does not
-    // already send. It is a capability rather than a REQUIRED_TOOL — a server
-    // that cannot delete is still a server worth writing memory to, and
-    // rejecting its whole MCP over it would push every call back to the CLI.
-    deleteKnowledge: tools.some((tool) => tool?.name === 'knowledge_delete'),
-  }
-}
 
 /**
  * One request line. A lone UTF-16 surrogate — what a `.slice()` through an
@@ -287,7 +263,6 @@ export function createMcpConnection(ctx, options) {
       if (missing.length > 0) {
         throw new HypatiaCliError(`hypatia mcp lacks ${missing.join(', ')}`, { code: 'MCP_UNAVAILABLE' })
       }
-      conn.features = featuresOf(tools)
     } catch (error) {
       kill(conn, error)
       if (!isUnavailable(error)) throw error
@@ -355,15 +330,6 @@ export function createMcpConnection(ctx, options) {
         conn.stderrMark = conn.handle.collected.stderr?.readFrom(0).nextOffset ?? 0
         return request(conn, 'tools/call', { name, arguments: args }, timeoutMs)
       })
-    },
-
-    /**
-     * What the server can do beyond REQUIRED_TOOLS (see `featuresOf`), from
-     * the handshake — starting the process if none is running.
-     * @returns {Promise<{noEmbed: boolean, similarFilters: boolean}>}
-     */
-    features() {
-      return withProcess((conn) => Promise.resolve(conn.features))
     },
 
     /** Drop the process; the next call starts a fresh one. */
@@ -487,12 +453,8 @@ export function createHypatiaMcp(connection, config) {
       }
     },
 
-    features: () => connection.features(),
-
     /**
-     * `embed: false` keeps the entry out of the vector index (hypatia #26); a
-     * server whose `knowledge_create` does not list the argument would reject
-     * it, so there it is dropped and the entry is embedded as before.
+     * `embed: false` keeps the entry out of the vector index.
      *
      * @param {{data: string, tags?: string[], scopes?: string[], embed?: boolean, shelf?: string}} entry
      * @returns {Promise<boolean>} true when this call created the entry.
@@ -500,8 +462,30 @@ export function createHypatiaMcp(connection, config) {
     async knowledgeCreate(name, entry) {
       const args = { name, shelf: entry.shelf ?? shelfOf() }
       if (entry.data) args.data = entry.data
-      if (entry.embed === false && (await connection.features()).noEmbed) args.embed = false
+      if (entry.embed === false) args.embed = false
       return (await create('knowledge_create', lists(args, entry))) !== undefined
+    },
+
+    /**
+     * Update fields of an existing entry in place; omitted fields keep their
+     * stored values. Only `data` is passed for a session-title refresh so tags
+     * and scopes stay untouched, and the writer guards against a blank payload.
+     *
+     * @param {string} name
+     * @param {{data?: string, tags?: string[], scopes?: string[], embed?: boolean, shelf?: string}} [entry]
+     * @returns {Promise<{name: string, changed: boolean}>}
+     */
+    async knowledgeUpdate(name, entry = {}) {
+      if (entry.data === undefined && entry.tags === undefined && entry.scopes === undefined && entry.embed === undefined) {
+        throw new HypatiaCliError('knowledgeUpdate needs at least one field to change', { code: 'INVALID_ARGUMENT' })
+      }
+      const args = { name, shelf: entry.shelf ?? shelfOf() }
+      if (entry.data !== undefined) args.data = entry.data
+      if (entry.tags !== undefined) args.tags = asCliList(entry.tags)
+      if (entry.scopes !== undefined) args.scopes = asCliList(entry.scopes, { scopes: true })
+      if (entry.embed !== undefined) args.embed = entry.embed
+      const outcome = await invoke('knowledge_update', args)
+      return { name, changed: outcome?.changed !== false }
     },
 
     /**
@@ -529,7 +513,7 @@ export function createHypatiaMcp(connection, config) {
     async statementCreate(head, relation, tail, entry = {}) {
       const args = { head, relation, tail, shelf: entry.shelf ?? shelfOf() }
       if (entry.data) args.data = entry.data
-      if (entry.embed === false && (await connection.features()).noEmbed) args.embed = false
+      if (entry.embed === false) args.embed = false
       const outcome = await create('statement_create', lists(args, { scopes: entry.scopes }))
       return outcome !== undefined && outcome.created !== false
     },
@@ -541,12 +525,11 @@ export function createHypatiaMcp(connection, config) {
 
     /**
      * Vector-similarity search; rows as the CLI prints them. `excludeTags`
-     * narrows the entries before they are ranked (hypatia #35) and is dropped
-     * on a server that does not list it, as on the CLI.
+     * narrows the entries before they are ranked.
      */
     async similar(query, { target = 'knowledge', limit = 5, shelf = shelfOf(), excludeTags = [] } = {}) {
       const args = { query, target, limit, shelf }
-      if (excludeTags.length > 0 && (await connection.features()).similarFilters) {
+      if (excludeTags.length > 0) {
         args.exclude_tags = asCliList(excludeTags)
       }
       return rowsOf(await invoke('similar', args))

@@ -12,21 +12,14 @@
 /**
  * One provider and the models it advertises, as far as this card reads it.
  *
- * Declared here rather than imported: dsh moved the type between the two
- * supported lines and exports it from no module common to both. Up to
- * `0.2.2-rc.5` it comes from `@deepseek-ai/dsh-api-remotes/client` (itself
- * re-exporting `dsh-api-session-controller/types`); `0.2.3-alpha.4` (commit
- * `ec439093b5`) empties both of those and serves the directory from the `models`
- * Remote, exporting the type only from
- * `@deepseek-ai/dsh-api-settings-controller/types`. Importing from either one
- * therefore pins this file to one line — the alpha toolchain answered TS2305 —
- * while a plugin has to compile and run against both.
+ * Declared here rather than imported so the projections keep one structural
+ * surface across the supported dsh range; the directory is served by the
+ * `models` Remote on every supported version (>= 0.2.3-alpha.4).
  *
  * The declared surface is exactly what the projections below consume, and the
  * wire data behind it is validated in `model-catalog-remote.ts`: `groups` is a
- * list, each entry has an id, a name and a models array. The 0.2.3-alpha.4
- * shape is otherwise identical and only adds an optional `badge` to a model,
- * which no projection here reads.
+ * list, each entry has an id, a name and a models array. Optional fields the
+ * projections do not read (such as a model's `badge`) are tolerated.
  */
 export interface CatalogProviderGroup {
   readonly id: string

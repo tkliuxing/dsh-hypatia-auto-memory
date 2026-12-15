@@ -38,7 +38,7 @@ import { createHypatiaCli } from './hypatia-cli.js'
 import { createWriter } from './writer.js'
 import { TaskDeferredError, createQueue } from './queue.js'
 import {
-  countLoggableMessages, createCollector, formatSpan, withdrawalWork, withdrawnOrdinals, withdrawnSeqs,
+  countModeLoggableMessages, createCollector, formatSpan, withdrawalWork, withdrawnOrdinals, withdrawnSeqs,
 } from './collector.js'
 import { createCascade } from './cascade.js'
 import { createConsolidator, PLUGIN_NAME } from './consolidator.js'
@@ -60,6 +60,11 @@ import { createAutoApprove } from './auto-approve.js'
 import { registerSkills } from './skills.js'
 import { backfillConsolidation, normalizeTaskProjects, pruneVanishedSessions, reconcileProgress, sessionDirectory } from './housekeeping.js'
 import { shelfTable } from './shelf.js'
+import { registerDiscipline } from './discipline.js'
+import { createMemoryMode, eventsInRanges, freshChildInheritedMode, isFreshSubagentSession, loggableRanges, MEMORY_MODE_RECORD } from './memory-mode.js'
+import { MEMORY_COMMAND, registerMemoryCommand } from './memory-command.js'
+import { registerMemoryProjection } from './memory-projection.js'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 
 export const name = 'dsh-hypatia-auto-memory'
 
@@ -133,6 +138,33 @@ function applyCollect(ctx, configHandle, status) {
     disposed = true
   }, `${name}: dispose flag`)
 
+  // Session memory mode (on by default; an explicit `memory-mode` record in
+  // the session log wins). The cache scans lazily so it is correct even after a
+  // plugin reload; observe keeps it current from the session/event feed.
+  const memoryMode = createMemoryMode({
+    resolveSession: (sessionId) => ctx.sessions?.get?.(sessionId),
+  })
+  ctx.on('session/event', (session, event) => { memoryMode.observe(session, event) })
+  ctx.on('session/disposed', (session) => { memoryMode.forget(session) })
+  // A freshly spawned subagent has no inherited prefix to carry the parent's
+  // record, so persist the inherited mode once its creation announcement has
+  // completed (appendPluginRecord refuses writes during session/created).
+  ctx.on('session/created', (session) => {
+    if (!isFreshSubagentSession(session)) return
+    const parentId = session.header.parentSession
+    queueMicrotask(() => {
+      try {
+        if (memoryMode.explicitModeOf(session) !== undefined) return
+        const parent = ctx.sessions?.get?.(parentId)
+        const enabled = freshChildInheritedMode(session, parent, memoryMode.modeOf)
+        if (enabled === undefined) return
+        appendPluginRecord(session, MEMORY_MODE_RECORD, { enabled })
+      } catch (error) {
+        status.warn(`could not persist the inherited memory mode for subagent ${String(session?.header?.id ?? '')}: ${String(error)}`)
+      }
+    })
+  })
+
   void start().catch((error) => {
     status.error('startup failed; plugin will not collect until it restarts (a settings change or a profile reload)', error)
   })
@@ -185,6 +217,28 @@ function applyCollect(ctx, configHandle, status) {
       })
       return
     }
+
+    registerDiscipline(ctx, { getConfig: configHandle.get, modeOf: memoryMode.modeOf, status })
+
+    const appendMemoryRecord = (session, enabled) => {
+      const seq = appendPluginRecord(session, MEMORY_MODE_RECORD, { enabled })
+      // Update the cache immediately even before the session/event fan-out runs,
+      // so a command's own status read (and the next prompt assembly) sees it.
+      memoryMode.observe(session, { type: MEMORY_MODE_RECORD, seq, data: { enabled } })
+      return seq
+    }
+    ctx.inject(['commands'], (commandCtx) => {
+      try {
+        registerMemoryCommand(commandCtx, {
+          modeOf: memoryMode.modeOf,
+          appendRecord: appendMemoryRecord,
+          status,
+        })
+      } catch (error) {
+        status.warn(`/${MEMORY_COMMAND} could not be registered: ${String(error)}`)
+      }
+    })
+    registerMemoryProjection(ctx, { status })
 
     const openedState = await openState(ctx)
     if (disposed) {
@@ -255,6 +309,11 @@ function applyCollect(ctx, configHandle, status) {
     // The configured transport; a binary without `mcp` is only found out, and
     // warned about, at the first call.
     status.info(`writing to shelf "${shelf}" (transport: ${configHandle.get().transport})`)
+    // Explicit version check with a clear error; older binaries are refused
+    // rather than silently degraded (hypatia >= 4.1.0 is the floor).
+    void cli.checkVersion().catch((error) => {
+      status.error('hypatia version check failed', error)
+    })
 
     // Before the collector can queue anything and before any executor can run
     // a task: see housekeeping.js.
@@ -320,6 +379,7 @@ function applyCollect(ctx, configHandle, status) {
       progress: state.progress,
       getConfig: configHandle.get,
       status,
+      modeOf: memoryMode.modeOf,
       onTurnEnd: (sessionId, turn, triggerState) => shared.consolidator === undefined
         ? Promise.resolve({ resetTokens: false, advanceCheckpoint: false })
         : shared.consolidator.onTurnEnd(sessionId, turn, triggerState),
@@ -367,12 +427,21 @@ function applyCollect(ctx, configHandle, status) {
         throw new TaskDeferredError(`session ${task.sessionId} is not loaded; deferred until it is`)
       }
       const config = configHandle.get()
-      const events = session.snapshotEvents(task.fromSeq, task.toSeq)
+      const fullLog = session.snapshotEvents()
+      // Only on-interval messages are memory: a task whose range spans an off
+      // interval (the queue coalesces one contiguous range per kind/session)
+      // filters every event through the same fold the collector uses.
+      const ranges = loggableRanges(fullLog, task.fromSeq, task.toSeq)
+      const events = eventsInRanges(session.snapshotEvents(task.fromSeq, task.toSeq), ranges)
       // Entry names use a dense message ordinal, recomputed from the log prefix
       // rather than carried in the watermark: the log is immutable, so counting
       // is replay-stable by construction and cannot drift out of sync.
       const inherited = session.inheritedEventCount ?? 0
-      const baseIndex = countLoggableMessages(session.snapshotEvents(inherited, task.fromSeq))
+      const baseIndex = countModeLoggableMessages(fullLog, inherited, task.fromSeq)
+      const prefixEvents = eventsInRanges(
+        session.snapshotEvents(inherited, task.fromSeq),
+        loggableRanges(fullLog, inherited, task.fromSeq),
+      )
       // The marker window ends at `session.seq`, never at the task's own end: a
       // marker's seq is greater than every seq it shadows, so it can sit past the
       // range being logged — which is exactly the case where what it hid was
@@ -381,7 +450,7 @@ function applyCollect(ctx, configHandle, status) {
       // function over the log and therefore testable without a session.
       const { seqs: withdrawn, retract } = withdrawalWork({
         log: session.snapshotEvents(task.fromSeq, session.seq ?? 0),
-        prefix: session.snapshotEvents(inherited, task.fromSeq),
+        prefix: prefixEvents,
         fromSeq: task.fromSeq,
         inherited,
       })
@@ -451,6 +520,9 @@ function applyCollect(ctx, configHandle, status) {
       if (session === undefined) {
         throw new TaskDeferredError(`session ${task.sessionId} is not loaded; deferred until it is`)
       }
+      // A queued node task for a session that has since been switched off is
+      // dropped at dequeue time; nothing new is written while off.
+      if (!memoryMode.modeOf(session)) return
       const [event] = session.snapshotEvents(task.fromSeq, task.toSeq)
       if (event === undefined) return
       const summary = event.type === 'session/title'
@@ -462,7 +534,8 @@ function applyCollect(ctx, configHandle, status) {
 
       const inherited = session.inheritedEventCount ?? 0
       const current = state.progress.get(task.sessionId) ?? EMPTY_PROGRESS
-      const linkTo = countLoggableMessages(session.snapshotEvents(inherited, current.lastLoggedSeq))
+      const fullLog = session.snapshotEvents()
+      const linkTo = countModeLoggableMessages(fullLog, inherited, current.lastLoggedSeq)
       // This node links every message logged so far, so it owes the same skip set
       // the log executor used — without it this node's own range would settle
       // edges to messages that have no entry to link from. The markers are read
@@ -470,7 +543,8 @@ function applyCollect(ctx, configHandle, status) {
       // anywhere in it can only hide earlier seqs: one slice, two passes.
       const log = session.snapshotEvents(inherited, session.seq ?? 0)
       const withdrawn = withdrawnSeqs(log)
-      const skip = new Set(withdrawnOrdinals(log, withdrawn, inherited).values())
+      const onLog = eventsInRanges(log, loggableRanges(fullLog, inherited, session.seq ?? 0))
+      const skip = new Set(withdrawnOrdinals(onLog, withdrawn, inherited).values())
       await writer.writeSessionNode({
         sessionId: task.sessionId,
         markdown,
@@ -575,6 +649,7 @@ function applyCollect(ctx, configHandle, status) {
           modelLog,
           reasoning,
           projectFor: collector.projectFor,
+          modeOf: memoryMode.modeOf,
         })
         queue.registerExecutor('consolidate', invalidatingContent(consolidator.execute))
         // The same priority selector and the same reasoning resolver as the
@@ -589,6 +664,10 @@ function applyCollect(ctx, configHandle, status) {
           status,
           modelLog,
           reasoning,
+          isEnabled: async (sessionId) => {
+            const session = await resolveSession(sessionId)
+            return session === undefined ? true : memoryMode.modeOf(session)
+          },
         })
         queue.registerExecutor('cascade', invalidatingContent(cascade.execute))
         shared.consolidator = consolidator
@@ -623,7 +702,15 @@ function applyCollect(ctx, configHandle, status) {
       name: `${name}/recall`,
       inject: ['agents'],
       apply: (c) => {
-        createRecall({ ctx: c, cli, shelf, getConfig: configHandle.get, status, projectFor: collector.projectFor })
+        createRecall({
+          ctx: c,
+          cli,
+          shelf,
+          getConfig: configHandle.get,
+          status,
+          projectFor: collector.projectFor,
+          modeOf: memoryMode.modeOf,
+        })
       },
     })
 

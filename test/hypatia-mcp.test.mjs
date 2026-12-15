@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream'
 import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { REQUIRED_TOOLS, createHypatiaMcp, createMcpConnection, featuresOf } from '../src/hypatia-mcp.js'
+import { REQUIRED_TOOLS, createHypatiaMcp, createMcpConnection } from '../src/hypatia-mcp.js'
 import { createHypatiaClient } from '../src/hypatia-client.js'
 
 const ok = (structured) => ({
@@ -47,6 +47,17 @@ function fakeSubprocess({
   const ctx = {
     subprocess: {
       spawn(spec) {
+        if (spec.argv[1] === '--version') {
+          // The client's version floor check: every CLI invocation path starts
+          // here. Not recorded in cliCalls so tests assert only real commands.
+          return {
+            done: Promise.resolve({ exitCode: 0, signal: null }),
+            collected: {
+              stdout: { readFrom: () => ({ text: 'hypatia 4.2.2\n' }) },
+              stderr: { readFrom: () => ({ text: '' }) },
+            },
+          }
+        }
         if (spec.argv[1] !== 'mcp') {
           cliCalls.push(spec.argv)
           return {
@@ -263,33 +274,22 @@ test('search, similar and query return the rows', async (t) => {
   ])
 })
 
-/** Tool schemas as `hypatia mcp` lists them since #26 (embed) and #35 (similar filters). */
+/** Tool schemas as `hypatia mcp` lists them at the 4.1.0 floor. */
 const CURRENT_SCHEMAS = {
   knowledge_delete: { type: 'object', additionalProperties: false, properties: { name: {}, shelf: {} } },
+  knowledge_update: { type: 'object', additionalProperties: false, properties: { name: {}, data: {}, tags: {}, scopes: {}, embed: { type: 'boolean' }, shelf: {} } },
   knowledge_create: { type: 'object', additionalProperties: false, properties: { name: {}, data: {}, tags: {}, scopes: {}, embed: { type: 'boolean' }, shelf: {} } },
   statement_create: { type: 'object', additionalProperties: false, properties: { head: {}, relation: {}, tail: {}, data: {}, scopes: {}, embed: { type: 'boolean' }, shelf: {} } },
   similar: { type: 'object', additionalProperties: false, properties: { query: {}, target: {}, limit: {}, tags: {}, exclude_tags: { type: 'array' }, where: {}, shelf: {} } },
 }
 
-test('featuresOf reads the tool schemas', () => {
-  const listed = (schemas, extra = []) => [
-    ...REQUIRED_TOOLS.map((name) => ({ name, inputSchema: schemas[name] })),
-    ...extra.map((name) => ({ name, inputSchema: schemas[name] })),
-  ]
-  assert.deepEqual(
-    featuresOf(listed(CURRENT_SCHEMAS, ['knowledge_delete'])),
-    { noEmbed: true, similarFilters: true, deleteKnowledge: true },
-  )
-  // `knowledge_delete` is a capability, not part of REQUIRED_TOOLS: a server
-  // that cannot delete still serves reads and writes.
-  assert.deepEqual(featuresOf(listed(CURRENT_SCHEMAS)), { noEmbed: true, similarFilters: true, deleteKnowledge: false })
-  assert.deepEqual(featuresOf(listed({})), { noEmbed: false, similarFilters: false, deleteKnowledge: false })
-  // Both write tools must take `embed`; they arrived together, but a server
-  // listing it on one only would reject it on the other.
-  assert.equal(featuresOf(listed({ knowledge_create: CURRENT_SCHEMAS.knowledge_create })).noEmbed, false)
+test('REQUIRED_TOOLS includes the 4.1.0 surface, so an older MCP server is refused', () => {
+  for (const name of ['knowledge_update', 'knowledge_delete', 'knowledge_get', 'knowledge_create', 'statement_create', 'similar']) {
+    assert.ok(REQUIRED_TOOLS.includes(name), `missing ${name}`)
+  }
 })
 
-test('embed: false and excludeTags reach a server whose schemas list them', async (t) => {
+test('embed: false and excludeTags are always sent at the 4.1.0 floor, without probing schemas', async (t) => {
   const fake = fakeSubprocess({
     schemas: CURRENT_SCHEMAS,
     onCall: (name, args) => (name === 'similar' ? ok({ rows: [], total_count: 0 }) : ok({ ...args, created: true })),
@@ -297,7 +297,6 @@ test('embed: false and excludeTags reach a server whose schemas list them', asyn
   const { connection, client } = mcpClient(fake)
   t.after(() => connection.dispose())
 
-  assert.deepEqual(await client.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: false })
   await client.knowledgeCreate('msg-s-1', { data: 'hi', tags: ['message'], embed: false })
   await client.statementCreate('msg-s-1', 'belongTo', 'session-s', { embed: false })
   await client.knowledgeCreate('wu-x', { data: 'lesson' })
@@ -310,24 +309,27 @@ test('embed: false and excludeTags reach a server whose schemas list them', asyn
   assert.ok(!('embed' in args[2]), 'an entry that said nothing is embedded')
   assert.deepEqual(args[3].exclude_tags, ['message', 'summary'])
   assert.ok(!('exclude_tags' in args[4]))
-  assert.equal(fake.servers.length, 1, 'the features came from the handshake of the same process')
+  assert.equal(fake.servers.length, 1)
 })
 
-test('a server whose schemas do not list them is never sent embed or exclude_tags', async (t) => {
-  // Every tool declares additionalProperties: false, so an argument the server
-  // does not list is a validation error, not an ignored extra.
+test('knowledgeUpdate sends only the fields it is given and reports changed', async (t) => {
+  let changed = false
   const fake = fakeSubprocess({
-    onCall: (name, args) => (name === 'similar' ? ok({ rows: [], total_count: 0 }) : ok({ ...args, created: true })),
+    schemas: CURRENT_SCHEMAS,
+    onCall: (name, args) => {
+      assert.equal(name, 'knowledge_update')
+      return ok({ name: args.name, changed })
+    },
   })
   const { connection, client } = mcpClient(fake)
   t.after(() => connection.dispose())
 
-  assert.deepEqual(await client.features(), { noEmbed: false, similarFilters: false, deleteKnowledge: false })
-  await client.knowledgeCreate('msg-s-1', { data: 'hi', embed: false })
-  await client.similar('q', { limit: 5, excludeTags: ['message'] })
-  const args = fake.servers[0].calls.map((c) => c.args)
-  assert.ok(!('embed' in args[0]))
-  assert.ok(!('exclude_tags' in args[1]))
+  assert.deepEqual(await client.knowledgeUpdate('session-s1', { data: 'New title', embed: false }), { name: 'session-s1', changed: false })
+  assert.deepEqual(fake.servers[0].calls[0].args, { name: 'session-s1', shelf: 'default', data: 'New title', embed: false })
+  changed = true
+  assert.deepEqual(await client.knowledgeUpdate('session-s1', { data: 'New title' }), { name: 'session-s1', changed: true })
+  assert.deepEqual(fake.servers[0].calls[1].args, { name: 'session-s1', shelf: 'default', data: 'New title' })
+  await assert.rejects(client.knowledgeUpdate('session-s1', {}), { code: 'INVALID_ARGUMENT' })
 })
 
 test('any other tool error fails the call with the server\'s text', async (t) => {
@@ -508,26 +510,25 @@ function statusLog() {
   return { warnings, status: { warn: (message) => warnings.push(message), info: () => {} } }
 }
 
-test('a binary without `mcp` sends every call to the CLI, with one warning', async (t) => {
+test('a binary without `mcp` fails the call with an explicit error, never silently falling back to the CLI', async (t) => {
   const fake = fakeSubprocess({ mode: 'old-binary', cliStdout: "Knowledge 'k' not found.\n" })
   const { warnings, status } = statusLog()
   const client = createHypatiaClient(fake.ctx, { binaries: ['hypatia'] }, { status })
   t.after(() => client.dispose())
 
-  // Two calls race the failing handshake: the one queued behind it must go to
-  // the CLI too, not fail with a closed connection.
-  const results = await Promise.all([client.knowledgeGet('k'), client.knowledgeGet('k')])
-  assert.deepEqual(results, [{ found: false }, { found: false }])
-  await client.knowledgeGet('k')
-  assert.equal(fake.servers.length, 1, 'MCP is not retried within the run')
-  assert.equal(fake.cliCalls.length, 3)
-  assert.deepEqual(fake.cliCalls[0], ['hypatia', 'knowledge-get', 'k', '--shelf', 'default'])
-  assert.equal(client.transport(), 'cli')
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0], /unrecognized subcommand 'mcp'.*using the hypatia CLI/s)
+  await assert.rejects(client.knowledgeGet('k'), (error) => {
+    assert.equal(error.code, 'MCP_UNAVAILABLE')
+    assert.match(error.message, /unrecognized subcommand 'mcp'/)
+    assert.match(error.message, /hypatia 4\.1\.0 or newer is required/)
+    assert.match(error.message, /transport: cli/)
+    return true
+  })
+  assert.equal(fake.cliCalls.length, 0, 'no CLI fallback call')
+  assert.equal(client.transport(), 'mcp')
+  assert.deepEqual(warnings, [])
 })
 
-test('a start that crashes fails the call but does not give MCP up', async (t) => {
+test('a start that crashes fails the call but the next call tries MCP again', async (t) => {
   const fake = fakeSubprocess({ mode: 'crash-on-start' })
   const { warnings, status } = statusLog()
   const client = createHypatiaClient(fake.ctx, { binaries: ['hypatia'] }, { status })
@@ -540,7 +541,7 @@ test('a start that crashes fails the call but does not give MCP up', async (t) =
   assert.deepEqual(warnings, [])
 })
 
-test('a handshake that times out fails the call but does not give MCP up', async (t) => {
+test('a handshake that times out fails the call but the next call tries MCP again', async (t) => {
   const fake = fakeSubprocess({ mode: 'hang-on-start' })
   const { warnings, status } = statusLog()
   const connection = createMcpConnection(fake.ctx, { binary: () => 'hypatia', handshakeTimeoutMs: 30 })
@@ -552,28 +553,29 @@ test('a handshake that times out fails the call but does not give MCP up', async
   assert.deepEqual(warnings, [])
 })
 
-test('features follow the transport: a binary without `mcp` is probed through its help', async (t) => {
-  const fake = fakeSubprocess({ mode: 'old-binary', cliStdout: 'Options:\n      --no-embed\n      --exclude-tags <EXCLUDE_TAGS>\n' })
-  const { warnings, status } = statusLog()
+test('checkVersion reports the version and transport once per explicit call', async (t) => {
+  const fake = fakeSubprocess({ onCall: () => ok({ rows: [], total_count: 0 }) })
   const infos = []
-  status.info = (message) => infos.push(message)
+  const status = { warn: () => {}, info: (message) => infos.push(message) }
   const client = createHypatiaClient(fake.ctx, { binaries: ['hypatia'] }, { status })
   t.after(() => client.dispose())
-  assert.deepEqual(await client.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: true })
-  assert.deepEqual(await client.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: true })
-  assert.equal(client.transport(), 'cli')
-  assert.equal(warnings.length, 1)
-  assert.deepEqual(infos, ['hypatia over cli: no-embed yes, similar filters yes, delete yes'], 'said once')
+  assert.equal(await client.checkVersion(), '4.2.2')
+  assert.match(infos[0], /hypatia 4\.2\.2 \(minimum 4\.1\.0\) over mcp/)
 })
 
-test('a server lacking a required tool is not used', async (t) => {
+test('a server lacking a required tool is refused with the explicit error and hint', async (t) => {
   const fake = fakeSubprocess({ tools: REQUIRED_TOOLS.filter((name) => name !== 'similar'), cliStdout: '[]' })
   const { warnings, status } = statusLog()
   const client = createHypatiaClient(fake.ctx, { binaries: ['hypatia'] }, { status })
   t.after(() => client.dispose())
-  assert.deepEqual(await client.query('[]'), [])
-  assert.equal(fake.cliCalls.length, 1)
-  assert.match(warnings[0], /lacks similar/)
+  await assert.rejects(client.query('[]'), (error) => {
+    assert.equal(error.code, 'MCP_UNAVAILABLE')
+    assert.match(error.message, /lacks similar/)
+    assert.match(error.message, /transport: cli/)
+    return true
+  })
+  assert.equal(fake.cliCalls.length, 0)
+  assert.deepEqual(warnings, [])
 })
 
 test('a binary that cannot start fails the call and keeps MCP selected', async (t) => {

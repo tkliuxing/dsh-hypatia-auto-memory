@@ -2,7 +2,7 @@
 
 > **给谁看**：本插件维护者。动手实现之前先读 §0（结论速览）、§4（纪律注入）、§5（会话开关）与 §6（迁移）。
 >
-> **状态**：设计草案（2026-12-15，含当日三项决议），**尚未实现**。文中「已核实」的宿主行为标注了来源；剩余待确认项见 §9。
+> **状态**：**已实现**（3.0.0，2026-12-15 起）。设计草案保留作依据；实现落地时的事实与取舍见 §10。
 >
 > **事实基线**：本仓库工作树 HEAD `7f68a10`（v2.4.7）+ 未提交改动（`cordis.patch.yml` 加回 `present` 的两行，见 §1.2）。本仓库行号以该工作树为准；宿主契约读 `deepseek-harness` 检出（0.3.0-rc.1），为各 tag 的可用性另用 `git grep <tag>` 核对过。
 >
@@ -305,3 +305,48 @@
 3. **投影 wire 在下限 `0.2.3-alpha.4` 客户端上的实测**（§7 矩阵）：`sessionProjections.register` + `wire` 能否正常下发并被 `useProjection` 读到；若该版本读不到，chip 退化为仅命令可用，Host 门控不受影响。
 4. **Memory tab 联动**（off 时禁用总结按钮并显示说明）是否进 v1；服务端拒绝已足够安全。
 5. **`summary` 标记**（projection 的 wire `summary`）与 KV cache：每次 toggle 会让 system prompt section 文本变化一次，随之 prefix 变化一次；这是可接受的一次性代价，但要确认不会因为 projection 的 summary 字段每轮重发而扰动上下文（投影本身不进模型消息面，属框架内部）。
+
+## 10. 实现记录（3.0.0）
+
+- **纪律与开关**：`src/discipline.js` 注册 `hypatia:memory-discipline`（`order =
+  getSectionOrder('DEPLOYMENT_PERSONA_PREFIX') + 1`，`interpolate: false`）；`discipline`
+  配置项（默认 `true`，volatile）关掉时该 section 返回空串。`src/memory-mode.js` 提供
+  记录校验、`modeFromEvents`、`loggableRanges`、`eventsInRanges` 与 `createMemoryMode`
+  缓存；`src/memory-command.js` 注册 `/memory`（同值写入为 no-op，重复 `/memory off`
+  不追加记录）；`src/memory-projection.js` 注册 `hypatiaMemoryMode` projection；
+  `src/client/MemoryModeChip.tsx` 注册在 `conversation.input.left`，经
+  `remote.commands.execute` 调用同一 `/memory on|off` 路径。
+- **门控实现**：`src/recall.js` 改为首个 `agent/pre-step` 惰性注入：先
+  `await next()`，再按当时 `modeOf(session)` 决定是否把种子追加到 `decision.messages`；
+  日志中已带 recall 种子的会话（fork / 插件重载）不重复注入。collector 的
+  `enqueueUnlogged` 用 `loggableRanges` 裁掉首尾 off 段；队列的 `(kind, session)` 单
+  range 合并无法表达多个不相交 on 区间，因此 log-message / consolidate 执行器都再用
+  同一 fold 过滤事件（中间 off 段不进入 msg-* 或 transcript），消息序号按 on 消息
+  稠密计数；纯 off 区间直接前移水位。consolidate/cascade/session-node 在出队时检查
+  `modeOf(session)` 并丢弃；`memory-off` 是 `/hypatia-summarize` 与
+  `hypatia_summarize` 的拒绝原因。consolidator / queue 已开始的执行允许完成。
+- **子代理与 fork（§9.1 决议）**：带继承前缀的 fork 随日志前缀自动继承记录；新
+  spawn 的子代理没有继承前缀，`session/created` 后在微任务里把父会话当时的有效模式
+  写成一条显式 `memory-mode` 记录（`freshChildInheritedMode`）。没有自身记录的子会话
+  也会通过 `modeOf` 同步回退到当前父会话；子会话自己的显式记录（如在子会话执行
+  `/memory`）压过继承。未在创建时解析到父会话的异常路径保持默认 on，不猜 off。
+- **§9.2 `discipline` 配置**：采纳为 volatile 布尔（默认 `true`）；不新增部署级
+  `memoryMode` 默认值配置——会话记录是绝对布尔，无记录默认 on，留待 3.x 真正需要时再
+  加。
+- **§9.3 projection**：`hypatiaMemoryMode` 在 0.3.0-rc.2 上经 `sessionProjections`
+  注册并随会话快照下发（集成验证见发布记录）；没有该服务时只退化为 chip 不显示，
+  Host 门控不依赖 projection。
+- **§9.4 Memory tab**：v1 未做 off 时禁用总结按钮的 UI 联动；服务端 `memory-off` 拒绝
+  兜底，标签页仍可读已写内容。
+- **§9.5 recall 种子迁 system prompt section**：3.0.0 **不迁移**。本版只把注入点从
+  `agent/created` + `agent.inject()` 改为首个 `agent/pre-step` 的 decision message，
+  已解决 off 时机的门控与 `await next()` 契约；迁入动态 system section 会改变模型看到
+  的位置和缓存行为，列为 3.1 的实验项。
+- **兼容与依赖**：dsh 下限 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`；删除
+  `session.modelCatalog` 旧 rail 与 Settings tab 回退；React peer
+  `^18.2.0 || ^19.0.0`；`package-lock.json` 随 0.3 线重生。hypatia 下限 **4.1.0**
+  （`--version` 检查，低于下限报 `VERSION_TOO_OLD`；4.1.0 同时提供 mcp /
+  knowledge-update / knowledge-delete / --no-embed / --exclude-tags），无自动
+  MCP→CLI 回退，`transport: 'cli'` 为显式排障。`knowledge-update` 只用于会话节点
+  标题原地刷新（只传 `data` 与 `embed: false`，正文取非空 trim；消息 / 摘要 / 工作
+  单元仍按名字不可变）。

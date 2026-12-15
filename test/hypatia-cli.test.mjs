@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { MAX_DATA_BYTES, fitDataArgument, createHypatiaCli } from '../src/hypatia-cli.js'
+import {
+  MAX_DATA_BYTES,
+  MIN_HYPATIA_VERSION,
+  createHypatiaCli,
+  fitDataArgument,
+  parseHypatiaVersion,
+  versionAtLeast,
+} from '../src/hypatia-cli.js'
 
 /**
  * Minimal subprocess-service stub: captures argv, resolves done with a
@@ -108,88 +115,110 @@ function makeSubprocessAnswering(answer) {
   return { ctx, calls }
 }
 
-/** `--help` output of a binary with (or without) the flags hypatia #26 and #35 added. */
-function helpFor(argv, { current }) {
-  const [command] = argv
-  if (argv[1] !== '--help') return undefined
-  // `knowledge-delete` is a capability rather than a flag: a binary from before
-  // hypatia #22 does not have the subcommand at all, so its `--help` exits 2.
-  if (command === 'knowledge-delete') {
-    return current ? 'Delete an entry\n\nUsage: hypatia knowledge-delete <NAME>\n' : undefined
-  }
-  if (command === 'knowledge-create' || command === 'statement-create') {
-    return `Create an entry\n\nOptions:\n  -d, --data <DATA>\n${current ? '      --no-embed  Keep this entry out of the vector index\n' : ''}  -s, --shelf <SHELF>\n`
-  }
-  if (command === 'similar') {
-    return `Find semantically similar entries\n\nOptions:\n      --limit <LIMIT>\n${current ? '      --exclude-tags <EXCLUDE_TAGS>\n      --where <JSE>\n' : ''}  -s, --shelf <SHELF>\n`
-  }
-  return undefined
-}
-
-test('on a binary that lists them, writes carry --no-embed and similar carries --exclude-tags', async () => {
-  const { ctx, calls } = makeSubprocessAnswering((argv) => ({ stdout: helpFor(argv, { current: true }) ?? '[]' }))
+test('at the 4.1.0 floor writes always carry --no-embed when requested and similar carries --exclude-tags', async () => {
+  const { ctx, calls } = makeSubprocessAnswering(() => ({ stdout: '[]' }))
   const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
 
-  assert.deepEqual(await cli.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: true })
   await cli.knowledgeCreate('msg-s1-0', { data: 'x', tags: ['message'], embed: false })
   await cli.statementCreate('msg-s1-0', 'belongTo', 'session-s1', { embed: false })
   await cli.knowledgeCreate('wu-x-1', { data: 'x', tags: ['memory'] })
   await cli.similar('q', { limit: 5, excludeTags: ['message', 'summary'] })
   await cli.similar('q', { limit: 5 })
 
-  const real = calls.filter((argv) => argv[1] !== '--help')
-  assert.ok(real[0].includes('--no-embed'), 'knowledge-create opted out')
-  assert.ok(real[1].includes('--no-embed'), 'statement-create opted out')
-  assert.ok(!real[2].includes('--no-embed'), 'an entry that said nothing is embedded')
-  assert.deepEqual(real[3].slice(-2), ['--exclude-tags', 'message,summary'])
-  assert.ok(!real[4].includes('--exclude-tags'))
-  // The probe ran once — four `--help` spawns — however many calls read it.
-  assert.equal(calls.filter((argv) => argv[1] === '--help').length, 4)
+  assert.ok(calls[0].includes('--no-embed'), 'knowledge-create opted out')
+  assert.ok(calls[1].includes('--no-embed'), 'statement-create opted out')
+  assert.ok(!calls[2].includes('--no-embed'), 'an entry that said nothing is embedded')
+  assert.deepEqual(calls[3].slice(-2), ['--exclude-tags', 'message,summary'])
+  assert.ok(!calls[4].includes('--exclude-tags'))
+  assert.equal(calls.filter((argv) => argv.includes('--help')).length, 0, 'no capability probing')
 })
 
-test('--no-embed is sent only when both write commands list it', async () => {
-  // They arrived together (hypatia #26), but the flag gates two commands, and
-  // a binary listing it on one alone would fail the other with a usage error.
-  const { ctx, calls } = makeSubprocessAnswering((argv) => {
-    if (argv[0] === 'statement-create' && argv[1] === '--help') return { stdout: helpFor(argv, { current: false }) }
-    return { stdout: helpFor(argv, { current: true }) ?? '[]' }
-  })
-  const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
-  assert.deepEqual(await cli.features(), { noEmbed: false, similarFilters: true, deleteKnowledge: true })
-  await cli.knowledgeCreate('msg-s1-0', { data: 'x', embed: false })
-  assert.ok(!calls.at(-1).includes('--no-embed'))
+test('parseHypatiaVersion and versionAtLeast implement the version floor', () => {
+  assert.deepEqual(parseHypatiaVersion('hypatia 4.2.2\n'), { major: 4, minor: 2, patch: 2 })
+  assert.deepEqual(parseHypatiaVersion('hypatia 4.1.0'), { major: 4, minor: 1, patch: 0 })
+  assert.equal(parseHypatiaVersion('no version here'), undefined)
+  const floor = parseHypatiaVersion(`hypatia ${MIN_HYPATIA_VERSION}`)
+  assert.equal(MIN_HYPATIA_VERSION, '4.1.0')
+  assert.equal(versionAtLeast(parseHypatiaVersion('hypatia 4.1.0'), floor), true)
+  assert.equal(versionAtLeast(parseHypatiaVersion('hypatia 4.2.2'), floor), true)
+  assert.equal(versionAtLeast(parseHypatiaVersion('hypatia 4.0.0'), floor), false)
+  assert.equal(versionAtLeast(parseHypatiaVersion('hypatia 3.9.9'), floor), false)
 })
 
-test('on an older binary the flags are dropped rather than guessed at', async () => {
-  // clap answers an unknown flag with a usage error INSTEAD of running the
-  // command, so a guessed `--no-embed` would have failed every write.
-  const { ctx, calls } = makeSubprocessAnswering((argv) => {
-    // A binary without the subcommand: clap answers a usage error (exit 2).
-    if (argv[0] === 'knowledge-delete') return { exitCode: 2 }
-    return { stdout: helpFor(argv, { current: false }) ?? '[]' }
-  })
+test('checkVersion accepts 4.1.0 and newer, and caches a successful check', async () => {
+  const { ctx, calls } = makeSubprocessAnswering((argv) => (
+    argv[0] === '--version' ? { stdout: 'hypatia 4.2.2\n' } : { stdout: '[]' }
+  ))
   const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
-
-  assert.deepEqual(await cli.features(), { noEmbed: false, similarFilters: false, deleteKnowledge: false })
-  await cli.knowledgeCreate('msg-s1-0', { data: 'x', embed: false })
-  await cli.similar('q', { limit: 5, excludeTags: ['message'] })
-  const real = calls.filter((argv) => argv[1] !== '--help')
-  assert.ok(!real[0].includes('--no-embed'))
-  assert.ok(!real[1].includes('--exclude-tags'))
+  assert.equal(await cli.checkVersion(), '4.2.2')
+  assert.equal(await cli.checkVersion(), '4.2.2')
+  assert.equal(calls.filter((argv) => argv[0] === '--version').length, 1, 'checked once')
+  assert.equal(calls.filter((argv) => argv.includes('--help')).length, 0)
 })
 
-test('a probe that fails answers "neither" and is asked again next time', async () => {
-  let helpWorks = false
-  const { ctx, calls } = makeSubprocessAnswering((argv) => {
-    if (argv[1] === '--help') return helpWorks ? { stdout: helpFor(argv, { current: true }) } : { exitCode: 2 }
-    return { stdout: '[]' }
-  })
+test('checkVersion rejects an older binary with a clear version error', async () => {
+  const { ctx } = makeSubprocessAnswering((argv) => (
+    argv[0] === '--version' ? { stdout: 'hypatia 4.0.0\n' } : { stdout: '[]' }
+  ))
   const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
-  assert.deepEqual(await cli.features(), { noEmbed: false, similarFilters: false, deleteKnowledge: false })
-  helpWorks = true
-  assert.deepEqual(await cli.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: true })
-  assert.deepEqual(await cli.features(), { noEmbed: true, similarFilters: true, deleteKnowledge: true })
-  assert.equal(calls.filter((argv) => argv[1] === '--help').length, 8, 'failed probe repeated once, then cached')
+  await assert.rejects(cli.checkVersion(), (error) => {
+    assert.equal(error.code, 'VERSION_TOO_OLD')
+    assert.match(error.message, /hypatia 4\.1\.0 or newer is required \(found 4\.0\.0\)/)
+    return true
+  })
+  await assert.rejects(cli.checkVersion(), { code: 'VERSION_TOO_OLD' })
+})
+
+test('checkVersion refuses unparseable output and a failed --version', async () => {
+  const unreadable = createHypatiaCli(
+    makeSubprocessAnswering(() => ({ stdout: 'clap weirdness\n' })).ctx,
+    { binaries: ['hypatia'] },
+  )
+  await assert.rejects(unreadable.checkVersion(), (error) => {
+    assert.equal(error.code, 'VERSION_UNREADABLE')
+    assert.match(error.message, /hypatia 4\.1\.0 or newer is required/)
+    return true
+  })
+
+  const failed = createHypatiaCli(
+    makeSubprocessAnswering(() => ({ exitCode: 2, stderr: 'boom' })).ctx,
+    { binaries: ['hypatia'] },
+  )
+  await assert.rejects(failed.checkVersion(), { code: 'NONZERO_EXIT', exitCode: 2 })
+})
+
+test('a failed version probe is retried on the next call', async () => {
+  let works = false
+  const { ctx, calls } = makeSubprocessAnswering((argv) => (
+    argv[0] === '--version'
+      ? (works ? { stdout: 'hypatia 4.1.0\n' } : { stdout: 'hypatia 4.0.0\n' })
+      : { stdout: '[]' }
+  ))
+  const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
+  await assert.rejects(cli.checkVersion(), { code: 'VERSION_TOO_OLD' })
+  works = true
+  assert.equal(await cli.checkVersion(), '4.1.0')
+  assert.equal(await cli.checkVersion(), '4.1.0')
+  assert.equal(calls.filter((argv) => argv[0] === '--version').length, 2)
+})
+
+test('knowledgeUpdate passes only the fields it is given and learns whether it changed the entry', async () => {
+  let stdout = 'Knowledge unchanged: session-s1\n'
+  const { ctx, calls } = makeSubprocessAnswering(() => ({ stdout }))
+  const cli = createHypatiaCli(ctx, { binaries: ['hypatia'] })
+
+  assert.deepEqual(await cli.knowledgeUpdate('session-s1', { data: 'New title', embed: false }), { name: 'session-s1', changed: false })
+  const argv = calls.at(-1)
+  assert.ok(argv.includes('--data=New title'))
+  assert.ok(argv.includes('--no-embed'))
+  assert.ok(!argv.includes('--tags'))
+  assert.ok(!argv.includes('--scopes'))
+
+  stdout = 'Updated knowledge: session-s1\n'
+  assert.deepEqual(await cli.knowledgeUpdate('session-s1', { data: 'New title' }), { name: 'session-s1', changed: true })
+  assert.ok(!calls.at(-1).includes('--no-embed'), 'embed option omitted when not passed')
+
+  await assert.rejects(cli.knowledgeUpdate('session-s1', {}), { code: 'INVALID_ARGUMENT' })
 })
 
 test('knowledgeDelete removes one entry, pinned to the shelf like every other call', async () => {

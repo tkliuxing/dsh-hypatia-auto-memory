@@ -1,11 +1,12 @@
 /**
- * Seat selection for the settings card: the official keyed seat on the sidebar
- * Plugins page when the harness renders it, the Settings tab when it does not,
- * and never both at once.
+ * Seat selection for the settings card: the official keyed `plugins.bundle.config`
+ * seat on the sidebar Plugins page. The old Settings-tab fallback is gone: the
+ * package that declared `settings.plugins.tab` stopped being published after the
+ * 0.2.2 line, below this package's dsh floor.
  *
  * The registry is faked at the seam the module actually uses — `register`
  * throws for an undeclared seat and emits `slots/changed` synchronously from
- * inside both register and dispose, which is what makes the move re-entrant.
+ * inside both register and dispose.
  */
 
 import { test } from 'node:test'
@@ -13,7 +14,6 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import {
   BUNDLE_CONFIG_SEAT,
-  SETTINGS_TAB_SEAT,
   installPluginCard,
 } from '../src/client/plugin-card-seat.ts'
 
@@ -28,22 +28,18 @@ test('the official seat key is the bundle package name the manifest declares', a
 })
 
 /**
- * A slot registry with the two behaviours the module depends on.
+ * A slot registry with the behaviours the module depends on.
  * @param declaredSeats - seats declared before the card is installed.
- * @param beforeRegister - optional hook that may declare further seats, standing
- *   in for a harness whose seats appear while another registration is running.
  */
-function fakeHost(declaredSeats = [], beforeRegister) {
+function fakeHost(declaredSeats = []) {
   const declared = new Set(declaredSeats)
   const entries = new Map()
   const listeners = new Set()
-  const injections = new Map()
   const emit = (key) => { for (const listener of [...listeners]) listener(key) }
   const idOf = (options) => `${options.name}\u0000${options.key ?? options.id ?? ''}`
 
   const slots = {
     register(options, component) {
-      beforeRegister?.(options, declared)
       if (!declared.has(options.name)) throw new Error(`slot "${options.name}" is not declared`)
       const id = idOf(options)
       if (entries.has(id)) throw new Error(`slot "${options.name}" already has an entry for key "${options.key}"`)
@@ -58,10 +54,6 @@ function fakeHost(declaredSeats = [], beforeRegister) {
       emit(options.name)
       return dispose
     },
-    inject(seat, callback) {
-      injections.set(seat, callback)
-      return () => injections.delete(seat)
-    },
   }
 
   return {
@@ -73,13 +65,10 @@ function fakeHost(declaredSeats = [], beforeRegister) {
         return () => listeners.delete(listener)
       },
     },
-    /** Declare a seat and run the injection waiting on it, as a mounting section does. */
-    mount(seat) {
+    /** Declare a seat and notify watchers, as the mounting Plugins page does. */
+    declare(seat) {
       declared.add(seat)
-      const callback = injections.get(seat)
-      const dispose = callback === undefined ? undefined : callback()
       emit(seat)
-      return dispose
     },
     liveSeats: () => [...entries.values()].map((entry) => entry.options.name),
     liveKeys: () => [...entries.values()].map((entry) => entry.options.key ?? entry.options.id),
@@ -87,80 +76,39 @@ function fakeHost(declaredSeats = [], beforeRegister) {
   }
 }
 
-/** The two contributions the browser half hands the installer. */
+/** The seat contribution the browser half hands the installer. */
 function makeSeats(registry, refused) {
   return {
     official: () => registry.register({ name: BUNDLE_CONFIG_SEAT, key: BUNDLE, locale: ID }, 'card'),
-    settingsTab: () => registry.register({ name: SETTINGS_TAB_SEAT, id: ID, locale: ID }, 'card'),
     ...refused === undefined ? {} : { onRefused: (seat) => refused.push(seat) },
   }
 }
 
-test('the official seat wins when the harness declares it', () => {
-  const fake = fakeHost([BUNDLE_CONFIG_SEAT, SETTINGS_TAB_SEAT])
+test('the card takes the official keyed seat when it is declared', () => {
+  const fake = fakeHost([BUNDLE_CONFIG_SEAT])
   const stop = installPluginCard(fake.host, makeSeats(fake.slots))
 
   assert.deepEqual(fake.liveSeats(), [BUNDLE_CONFIG_SEAT], 'the card took the bundle page seat')
   assert.deepEqual(fake.liveKeys(), [BUNDLE], 'keyed by the bundle package name')
-
-  fake.mount(SETTINGS_TAB_SEAT)
-  assert.deepEqual(fake.liveSeats(), [BUNDLE_CONFIG_SEAT], 'the Settings tab stays empty')
   stop()
+  assert.deepEqual(fake.liveSeats(), [])
 })
 
-test('a harness without the Plugins page seats the card in Settings instead', () => {
-  const fake = fakeHost([SETTINGS_TAB_SEAT])
+test('an undeclared seat is refused once and retried when the seat arrives', () => {
+  const fake = fakeHost()
   const refused = []
   const stop = installPluginCard(fake.host, makeSeats(fake.slots, refused))
 
-  assert.deepEqual(fake.liveSeats(), [], 'nothing is registered before the tab is declared')
-  fake.mount(SETTINGS_TAB_SEAT)
-  assert.deepEqual(fake.liveSeats(), [SETTINGS_TAB_SEAT])
-  assert.deepEqual(fake.liveKeys(), [ID])
+  assert.deepEqual(fake.liveSeats(), [], 'nothing is registered before the seat is declared')
   assert.deepEqual(refused, [BUNDLE_CONFIG_SEAT], 'the refusal is reported once')
-  stop()
-})
-
-test('the card moves to the official seat, disposed from Settings first', () => {
-  const fake = fakeHost([SETTINGS_TAB_SEAT])
-  const stop = installPluginCard(fake.host, makeSeats(fake.slots))
-  fake.mount(SETTINGS_TAB_SEAT)
-  assert.deepEqual(fake.liveSeats(), [SETTINGS_TAB_SEAT])
-
-  // The plugin manager mounts late: the seat is declared and the registry emits.
-  fake.mount(BUNDLE_CONFIG_SEAT)
-
-  assert.deepEqual(fake.liveSeats(), [BUNDLE_CONFIG_SEAT], 'the card never sits in two seats')
-  stop()
-})
-
-test('the fallback is never attempted while the official seat is live', () => {
-  const fake = fakeHost([BUNDLE_CONFIG_SEAT])
-  const refused = []
-  const stop = installPluginCard(fake.host, makeSeats(fake.slots, refused))
-
-  assert.deepEqual(refused, [])
+  fake.declare(BUNDLE_CONFIG_SEAT)
   assert.deepEqual(fake.liveSeats(), [BUNDLE_CONFIG_SEAT])
+  assert.deepEqual(refused, [BUNDLE_CONFIG_SEAT], 'successful retry does not report again')
   stop()
 })
 
-test('a seat declared while the fallback registers leaves exactly one card', () => {
-  // The Settings registration emits `slots/changed`, and this harness declares
-  // the official seat at that moment: the reconcile it triggers takes the
-  // official seat while the Settings entry is still being installed.
-  const fake = fakeHost([SETTINGS_TAB_SEAT], (options, declared) => {
-    if (options.name === SETTINGS_TAB_SEAT) declared.add(BUNDLE_CONFIG_SEAT)
-  })
-  const stop = installPluginCard(fake.host, makeSeats(fake.slots))
-
-  fake.mount(SETTINGS_TAB_SEAT)
-
-  assert.deepEqual(fake.liveSeats(), [BUNDLE_CONFIG_SEAT], 'the Settings entry was retired, not kept')
-  stop()
-})
-
-test('disposing removes the card, the wait and the watch', () => {
-  const fake = fakeHost([BUNDLE_CONFIG_SEAT, SETTINGS_TAB_SEAT])
+test('disposing removes the card and the watch', () => {
+  const fake = fakeHost([BUNDLE_CONFIG_SEAT])
   const stop = installPluginCard(fake.host, makeSeats(fake.slots))
   assert.equal(fake.listenerCount(), 1)
 
@@ -168,10 +116,8 @@ test('disposing removes the card, the wait and the watch', () => {
 
   assert.deepEqual(fake.liveSeats(), [])
   assert.equal(fake.listenerCount(), 0, 'the change listener is gone')
-  // A late declaration must not resurrect the card.
-  fake.mount(SETTINGS_TAB_SEAT)
-  fake.mount(BUNDLE_CONFIG_SEAT)
-  assert.deepEqual(fake.liveSeats(), [])
+  fake.declare(BUNDLE_CONFIG_SEAT)
+  assert.deepEqual(fake.liveSeats(), [], 'a late change must not resurrect the card')
 })
 
 test('a host without a change event still seats the card once', () => {

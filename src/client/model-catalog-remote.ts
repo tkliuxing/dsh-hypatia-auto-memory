@@ -1,96 +1,55 @@
 /**
- * The one Host read that has to work on both sides of an upstream move.
+ * The Host read that lists models for the consolidation settings card.
  *
- * dsh 0.2.3-alpha.4 (commit `ec439093b5`, "move deployment model discovery into
- * the models remote") took `modelCatalog` off the `session` Remote and served
- * the same directory from the `models` Remote instead. `0.2.2-rc.5` — the
- * `latest`/`next` line — still has only the `session` method, so a plugin that
- * simply switched would fix the alpha channel and break the release channel.
- * This module resolves whichever one the Host actually advertises.
+ * Supported dsh versions (>= 0.2.3-alpha.4) serve the deployment model
+ * directory from the `models` Remote's `catalog()` method. The `models`
+ * namespace is conditional — the Host mounts it only while its own `llm` and
+ * `agentDefaultModel` services exist — so a healthy deployment without an LLM
+ * has no `remote.models` at all. That is a normal state the card reports as
+ * "no model directory", not a version compatibility branch: there is no
+ * second rail to fall back to.
  *
- * Three facts shape the resolution:
+ * Each Remote namespace is installed as its own traced service
+ * (`remote.<namespace>`) by the Host's client assembly, at whatever point the
+ * Host advertises it, so the namespace is looked up per call through `ctx.get`
+ * rather than captured when this plugin applies or declared in `inject`
+ * (which would park this plugin on a Host without an LLM forever).
  *
- * - The `models` namespace is CONDITIONAL. The Host mounts it only while its own
- *   `llm` and `agentDefaultModel` services are present, so it can be absent on
- *   a healthy 0.2.3-alpha.4 too. Feature-detecting the method beats detecting a
- *   version, and it is the only thing that stays true across both lines.
- * - Each Remote namespace is installed as its own traced service
- *   (`remote.<namespace>`) by the Host's client assembly, at whatever point the
- *   Host advertises it. The namespace is therefore looked up per call rather
- *   than captured when this plugin applies.
- * - The lookup uses `ctx.get`, which reads a service without declaring an
- *   inject requirement. Declaring `remote.models` in `inject` would leave the
- *   plugin waiting forever on a 0.2.2-rc.5 Host, which has no such namespace
- *   and never will.
- *
- * Both shapes are structurally identical for every field the card reads
- * (`groups[].{id,name,models[].{id,name,reasoning.efforts,defaultEffort}}` and
- * `failures[]`); 0.2.3-alpha.4 only adds an optional `badge` to the model
- * entries. The response is still validated as unverified wire data rather than
+ * The response is still validated as unverified wire data rather than
  * asserted into the projection types.
  */
 
 import type { CatalogProviderGroup, ConsolidationModelCatalog } from './consolidation-models'
 
-/**
- * One Remote namespace that may serve the model directory.
- *
- * `catalog` is the 0.2.3-alpha.4-and-later method on the `models` namespace;
- * `modelCatalog` is the ≤ 0.2.2-rc.5 method on `session`. Both are declared
- * optional because a resolved namespace is only known to be *some* Remote.
- */
+/** The `models` Remote method that serves the deployment model directory. */
 export interface ModelDirectoryRail {
-  /** `models/catalog` on dsh ≥ 0.2.3-alpha.4. */
+  /** `models/catalog` on all supported dsh versions (>= 0.2.3-alpha.4). */
   readonly catalog?: () => Promise<unknown>
-  /** `session/modelCatalog` on dsh ≤ 0.2.2-rc.5. */
-  readonly modelCatalog?: () => Promise<unknown>
 }
 
-/** The Remote namespaces this read may draw on, each when the Host has it. */
+/** The Remote namespace this read draws on. */
 export interface ModelDirectoryRemotes {
-  /** `remote.models`; absent before 0.2.3-alpha.4 and on a Host without an LLM. */
+  /** `remote.models`; absent on a healthy Host without an LLM. */
   readonly models?: ModelDirectoryRail
-  /** `remote.session`; present on every supported Host. */
-  readonly session?: ModelDirectoryRail
 }
 
 /**
- * Load the Host model directory through whichever Remote serves it.
- *
- * The newer namespace wins when it exists: on a Host that has both (a
- * transition release, or a plugin that adds a `models` namespace of its own),
- * the method the current line documents is the one that will keep working.
+ * Load the Host model directory through the `models` Remote.
  *
  * @param remotes - The namespaces available to this client, as services.
  * @returns The catalog projection the settings card consumes.
- * @throws Error when neither namespace offers the method, or the Host reports a
- *   failure — either way the card shows its error state with the reason.
+ * @throws Error when the Host exposes no `models.catalog`, or the Host reports
+ *   a failure — either way the card shows its error state with the reason.
  */
 export async function loadModelDirectory(
   remotes: ModelDirectoryRemotes,
 ): Promise<ConsolidationModelCatalog> {
-  const call = directoryCall(remotes)
-  if (call === undefined) {
-    throw new Error('model catalog: this Host exposes neither models.catalog nor session.modelCatalog')
-  }
-  return readCatalogResponse(await call())
-}
-
-/**
- * The call to make, or `undefined` when this Host serves no model directory.
- *
- * Split out so the preference order is one readable expression instead of a
- * nested branch inside the async path, and so the reason a Host is unsupported
- * is the same everywhere.
- */
-function directoryCall(remotes: ModelDirectoryRemotes): (() => Promise<unknown>) | undefined {
   const models = remotes.models
   const catalog = models?.catalog
-  if (typeof catalog === 'function') return () => catalog.call(models)
-  const session = remotes.session
-  const modelCatalog = session?.modelCatalog
-  if (typeof modelCatalog === 'function') return () => modelCatalog.call(session)
-  return undefined
+  if (typeof catalog !== 'function') {
+    throw new Error('model catalog: this Host exposes no models.catalog (it may have no LLM configured)')
+  }
+  return readCatalogResponse(await catalog.call(models))
 }
 
 /**

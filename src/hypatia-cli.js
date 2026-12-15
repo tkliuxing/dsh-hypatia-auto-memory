@@ -31,6 +31,41 @@ const STDERR_MAX_BYTES = 64 * 1024
 export const MAX_DATA_BYTES = 96 * 1024
 
 /**
+ * Oldest hypatia whose CLI/MCP surface this plugin relies on.
+ *
+ * All of the features the plugin uses landed together in hypatia 4.1.0:
+ * `hypatia mcp` (#20), `knowledge-update` (#20), `knowledge-delete` (#20),
+ * idempotent `statement-create` (#20), `--no-embed` (#26) and
+ * `similar --exclude-tags` (#35). There is no older-binary degradation path;
+ * a binary below this floor is refused with an explicit error.
+ */
+export const MIN_HYPATIA_VERSION = '4.1.0'
+
+/**
+ * Parse `hypatia <major>.<minor>.<patch>` from `hypatia --version` output.
+ * @param {string} text
+ * @returns {{major: number, minor: number, patch: number} | undefined}
+ */
+export function parseHypatiaVersion(text) {
+  const match = /(?:^|\s)hypatia\s+(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?/i.exec(String(text ?? '').trim())
+    ?? /(\d+)\.(\d+)\.(\d+)/.exec(String(text ?? ''))
+  if (match === null) return undefined
+  return { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) }
+}
+
+/**
+ * Whether `found` meets or exceeds `minimum` (semantic version tuple).
+ * @param {{major: number, minor: number, patch: number}} found
+ * @param {{major: number, minor: number, patch: number}} minimum
+ * @returns {boolean}
+ */
+export function versionAtLeast(found, minimum) {
+  if (found.major !== minimum.major) return found.major > minimum.major
+  if (found.minor !== minimum.minor) return found.minor > minimum.minor
+  return found.patch >= minimum.patch
+}
+
+/**
  * Trim `data` to fit one argv element, cutting on a UTF-8 boundary and saying
  * so. Returns the input unchanged when it already fits.
  * @param {string} data
@@ -172,61 +207,48 @@ export function createHypatiaCli(ctx, config) {
     }
   }
 
+  /** The version check's promise, kept for the life of the client; a failed check is asked again. */
+  let versionCheck
+
   /**
-   * What this binary can do beyond the baseline every call relies on.
-   *
-   * Read off `--help`, the one place clap states a flag's existence: an older
-   * binary answers an unknown flag with a usage error (exit 2) *instead of*
-   * running the command, so a write that guessed at `--no-embed` would fail
-   * outright on a binary from before hypatia #26, and a `similar` guessing at
-   * `--exclude-tags` on one from before #35. Both write commands are asked
-   * about `--no-embed` — they gained it together, but the answer is only worth
-   * having if it is true of each command it gates.
-   *
-   * @returns {Promise<{noEmbed: boolean, similarFilters: boolean, deleteKnowledge: boolean}>}
+   * Refuse a binary below {@link MIN_HYPATIA_VERSION} before any real call, so
+   * the first failure names the requirement instead of surfacing as an unknown
+   * subcommand or an unexpected argument.
+   * @returns {Promise<string>} the version string (for example `4.2.2`).
    */
-  async function probeFeatures() {
-    const [knowledge, statement, similar, remove] = await Promise.all([
-      run(['knowledge-create', '--help']),
-      run(['statement-create', '--help']),
-      run(['similar', '--help']),
-      // Asked like the others, answered differently: a binary from before
-      // `knowledge-delete` existed (hypatia #22) prints a clap usage error and
-      // exits 2, and that is an answer ("cannot delete"), not a broken binary —
-      // the three required probes above still decide whether the client works at
-      // all. A withdrawal is therefore skipped rather than retracted there.
-      run(['knowledge-delete', '--help']),
-    ])
-    for (const result of [knowledge, statement, similar]) {
-      if (result.exitCode !== 0) {
-        throw new HypatiaCliError(`hypatia --help exited ${result.exitCode}`, {
-          code: 'NONZERO_EXIT',
-          stderr: result.stderr.trim().slice(0, 500),
-          exitCode: result.exitCode,
-        })
-      }
-    }
-    return {
-      noEmbed: knowledge.stdout.includes('--no-embed') && statement.stdout.includes('--no-embed'),
-      similarFilters: similar.stdout.includes('--exclude-tags'),
-      deleteKnowledge: remove.exitCode === 0,
-    }
-  }
-
-  /** The probe's answer, kept for the life of the client; a probe that failed is asked again. */
-  let featuresProbe
-
-  function features() {
-    if (featuresProbe === undefined) {
-      featuresProbe = probeFeatures().catch(() => {
-        // A binary that cannot even print its help fails the next real call
-        // with its own error; the answer here only decides which flags that
-        // call carries, and the conservative answer is none.
-        featuresProbe = undefined
-        return { noEmbed: false, similarFilters: false, deleteKnowledge: false }
+  function checkVersion() {
+    if (versionCheck === undefined) {
+      versionCheck = (async () => {
+        const result = await run(['--version'])
+        const text = `${result.stdout}${result.stderr}`.trim()
+        if (result.exitCode !== 0) {
+          throw new HypatiaCliError(`hypatia --version exited ${result.exitCode}`, {
+            code: 'NONZERO_EXIT',
+            stderr: text.slice(0, 500),
+            exitCode: result.exitCode,
+          })
+        }
+        const found = parseHypatiaVersion(text)
+        if (found === undefined) {
+          throw new HypatiaCliError(
+            `hypatia ${MIN_HYPATIA_VERSION} or newer is required; could not parse the version from: ${text.slice(0, 200)}`,
+            { code: 'VERSION_UNREADABLE' },
+          )
+        }
+        const minimum = parseHypatiaVersion(`hypatia ${MIN_HYPATIA_VERSION}`)
+        if (!versionAtLeast(found, minimum)) {
+          throw new HypatiaCliError(
+            `hypatia ${MIN_HYPATIA_VERSION} or newer is required (found ${found.major}.${found.minor}.${found.patch})`,
+            { code: 'VERSION_TOO_OLD' },
+          )
+        }
+        return `${found.major}.${found.minor}.${found.patch}`
+      })().catch((error) => {
+        versionCheck = undefined
+        throw error
       })
     }
-    return featuresProbe
+    return versionCheck
   }
 
   /**
@@ -253,7 +275,7 @@ export function createHypatiaCli(ctx, config) {
   return {
     run,
     runOk,
-    features,
+    checkVersion,
 
     /**
      * Read one knowledge entry. Missing entries are a normal result, not an
@@ -269,9 +291,8 @@ export function createHypatiaCli(ctx, config) {
     },
 
     /**
-     * `embed: false` keeps the entry out of the vector index (hypatia #26); on
-     * a binary without the flag it is dropped, and the entry is embedded as it
-     * always was.
+     * `embed: false` keeps the entry out of the vector index (always supported
+     * at the 4.1.0 floor).
      *
      * @param {{data: string, tags?: string[], scopes?: string[], embed?: boolean, shelf?: string}} entry
      * @returns {Promise<boolean>} true when this call created the entry.
@@ -284,8 +305,33 @@ export function createHypatiaCli(ctx, config) {
       if (entry.data) argv.push(`--data=${fitDataArgument(entry.data)}`)
       if (entry.tags && entry.tags.length > 0) argv.push('--tags', entry.tags.join(','))
       if (entry.scopes && entry.scopes.length > 0) argv.push('--scopes', entry.scopes.join(','))
-      if (entry.embed === false && (await features()).noEmbed) argv.push('--no-embed')
+      if (entry.embed === false) argv.push('--no-embed')
       return runCreate(argv)
+    },
+
+    /**
+     * Update fields of an existing knowledge entry in place. Omitted fields
+     * keep their stored values and `created_at` is preserved; only pass `data`
+     * for a title refresh so tags and scopes stay untouched. The writer's
+     * non-blank guard lives before this call.
+     *
+     * @param {string} name
+     * @param {{data?: string, tags?: string[], scopes?: string[], embed?: boolean, shelf?: string}} [entry]
+     * @returns {Promise<{name: string, changed: boolean}>}
+     */
+    async knowledgeUpdate(name, entry = {}) {
+      if (entry.data === undefined && entry.tags === undefined && entry.scopes === undefined && entry.embed === undefined) {
+        throw new HypatiaCliError('knowledgeUpdate needs at least one field to change', { code: 'INVALID_ARGUMENT' })
+      }
+      const argv = ['knowledge-update', name, '--shelf', entry.shelf ?? shelfOf()]
+      if (entry.data !== undefined) argv.push(`--data=${fitDataArgument(entry.data)}`)
+      if (entry.tags !== undefined) argv.push('--tags', entry.tags.join(','))
+      if (entry.scopes !== undefined) argv.push('--scopes', entry.scopes.join(','))
+      if (entry.embed === false) argv.push('--no-embed')
+      else if (entry.embed === true) argv.push('--embed')
+      const { stdout } = await runOk(argv)
+      const changed = !/^Knowledge unchanged:/m.test(stdout)
+      return { name, changed }
     },
 
     /**
@@ -330,7 +376,7 @@ export function createHypatiaCli(ctx, config) {
       // expose to clap's flag parsing.
       if (entry.data) argv.push(`--data=${fitDataArgument(entry.data)}`)
       if (entry.scopes && entry.scopes.length > 0) argv.push('--scopes', entry.scopes.join(','))
-      if (entry.embed === false && (await features()).noEmbed) argv.push('--no-embed')
+      if (entry.embed === false) argv.push('--no-embed')
       return runCreate(argv)
     },
 
@@ -352,15 +398,13 @@ export function createHypatiaCli(ctx, config) {
      * NOTE the flag is `-t/--target` (unlike keyword search's `-c`).
      *
      * `excludeTags` leaves entries carrying any of those tags out BEFORE the
-     * ranking (hypatia #35), so `limit` rows come back whenever that many
-     * qualify. A binary without the flag ranks everything; the caller reads
-     * `features()` to know whether it must over-fetch and filter instead.
+     * ranking, so `limit` rows come back whenever that many qualify.
      *
      * @returns {Promise<any[]>}
      */
     async similar(query, { target = 'knowledge', limit = 5, shelf = shelfOf(), excludeTags = [] } = {}) {
       const argv = ['similar', query, '-t', target, '--limit', String(limit), '--shelf', shelf]
-      if (excludeTags.length > 0 && (await features()).similarFilters) argv.push('--exclude-tags', excludeTags.join(','))
+      if (excludeTags.length > 0) argv.push('--exclude-tags', excludeTags.join(','))
       const { stdout } = await runOk(argv)
       if (isEmptyResult(stdout)) return []
       const parsed = parseJson(stdout, 'similar')

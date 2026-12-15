@@ -7,44 +7,50 @@
 （span 摘要、log₁₆(n) 归档级联、带裁决的工作单元抽取）——全部走**专用模型路由**，
 主会话零模型工作。
 
-写入是全自动的；**读取由 Agent 负责**，通过随包附带的 `hypatia-memory` 技能完成，
-检索纪律则由同样随包附带的 `smart-memory` 预设承载。这种分工是有意为之——见下文
-*Recall*。
+写入是全自动的；**读取由 Agent 负责**，通过随包附带的 `hypatia-memory` 技能完成。
+检索纪律由插件自己注入为 `hypatia:memory-discipline` system prompt section，
+因此 `standard` 或任何其它预设的会话都自带，不再需要随包预设。会话级开关
+（`/memory on|off|status` 或对话框 chip）可以关闭单个会话的自动记忆行为，见下文
+*记忆纪律与会话开关*。
 
 **本插件取代 `dsh-hypatia`。** 后者把写入留给 Agent，实际上并没有发生：在编写本
 插件的那个部署环境里，模型加载了协议，却在十五个会话中只有一个会话主动执行了
 `hypatia` 命令——而且是被人直接要求才执行的。这里，协议改由 **DSH 原生事件**驱动，
 插件通过自己的 `hypatia mcp` 进程（在 subprocess service 上）与 hypatia 通信
-（CLI 加 argv 数组作为回退）——没有 shell、没有工具调用、没有沙箱提权、没有审批
-弹窗。`dsh-hypatia` 里仍值得保留的东西都带过来了：对 Agent 自己的 bash `hypatia`
-调用的自动批准，以及它的 `hypatia` / `hypatia-dream` 技能。二者装一个即可，不要
-同时安装。
+（显式设置 `transport: 'cli'` 时改用 CLI 加 argv 数组）——没有 shell、没有工具调用、
+没有沙箱提权、没有审批弹窗。`dsh-hypatia` 里仍值得保留的东西都带过来了：对 Agent
+自己的 bash `hypatia` 调用的自动批准，以及它的 `hypatia` / `hypatia-dream` 技能。
+二者装一个即可，不要同时安装。
 
 ## 安装
 
-前置条件：`hypatia` CLI 在 PATH 上（或把它的 basename 加进 `binaries`）。带 `mcp`
-子命令的构建（hypatia #20）走 MCP；更旧的构建则走 CLI，首次调用会有一条警告。
-另外两个后加的能力在二进制具备时启用、不具备时跳过：`--no-embed`（hypatia #26）
-让日志层不进向量索引，`similar --exclude-tags`（#35）让日志层不进入工作单元候选
-检索。首次调用会记录二进制提供了哪些（`hypatia over mcp: no-embed yes, similar
-filters yes`）。
+前置条件：**hypatia ≥ 4.1.0** 在 PATH 上（或把它的 basename 加进 `binaries`）。
+这是第一个同时具备本插件所需全部表面的版本：`hypatia mcp`、`knowledge-update`、
+`knowledge-delete`、幂等的 `statement-create`、`knowledge-create` /
+`statement-create` 的 `--no-embed`，以及 `similar --exclude-tags`。每次调用前会检查
+一次 `hypatia --version`；更旧或无法解析版本的二进制会得到明确的
+`hypatia 4.1.0 or newer is required (found …)` 错误，而不是静默降级。没有
+MCP→CLI 自动回退：`mcp` 是默认传输，`transport: 'cli'` 是显式的排障选项（每次调用
+一个进程）。插件不再在启动时逐项探测二进制能力。
 
-本插件还需要 **dsh ≥ 0.1.7**，而且这个下限由 dsh 自己强制执行，不靠本 README：
-包里声明了
-`peerDependencies["@deepseek-ai/dsh"]: ">=0.1.7-rc.1 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.3.0-alpha.1"`
-（同样的范围也写在 `dsh.engines.dsh` 里，供展示），dsh 在安装 bundle 时、以及每次启动时，
-会把每个 `@deepseek-ai/dsh*` peer 与自身版本比对——运行时太旧会直接拒绝安装，而不是加载
-一个面向它并不具备的 API 写成的插件；确实要接受风险时，用 `dsh plugin allow-version`
-授予精确版本豁免。范围把每条已发布通道逐一写出来，而不是只写一个开放下界：node-semver
-只在区间里存在同 `[major, minor, patch]` 的比较子时才接受预发布版，因此单写
-`>=0.1.7-rc.1` 其实一个 `0.2.x` 候选版都匹配不到。`0.3` 线用 `^0.3.0-alpha.1` 命名：
-它放行 `0.3.0-alpha.1`、`0.3.0-rc.1` 与正式版 `0.3.0`，同时在 `0.4.0` 处重新拦住，
-新的 minor 必须显式声明，而不是被继承。
+本插件还需要 **dsh ≥ 0.2.3-alpha.4（0.2.3 线）或 0.3 线**，而且这个下限由 dsh 自己
+强制执行，不靠本 README：包里声明了
+`peerDependencies["@deepseek-ai/dsh"]: "^0.2.3-alpha.4 || ^0.3.0-alpha.1"`
+（同样的范围也写在 `dsh.engines.dsh` 里，供展示），dsh 在安装 bundle 时、以及每次
+启动时，会把每个 `@deepseek-ai/dsh*` peer 与自身版本比对——运行时太旧会直接拒绝
+安装，而不是加载一个面向它并不具备的 API 写成的插件；确实要接受风险时，用
+`dsh plugin allow-version` 授予精确版本豁免。范围把每条已发布通道逐一写出来，而不是
+只写一个开放下界：node-semver 只在区间里存在同 `[major, minor, patch]` 的比较子时才
+接受预发布版，因此 `^0.2.3-alpha.4` 命名 0.2.3 线，`^0.3.0-alpha.1` 命名 0.3 线
+（alpha、rc 与正式版，到 0.4.0 为止）。这个下限对应插件记录 helper 移入
+`@deepseek-ai/dsh-session-store`、模型目录改由 `models` Remote 提供的版本；更早的
+线不再支持。
 
-凡是运行中的 dsh 已经提供的 peer——`@deepseek-ai/dsh`、`@deepseek-ai/cordis`，以及
-`dsh-llm` / `dsh-tools` / `dsh-storage-domain` 三个服务——都在 `peerDependenciesMeta`
-里标为 `optional`，这样 npm 和 profile 安装都不会各自再拉一份：它们由 launcher 提供，
-而"需要共享实例的包存在两份"正是插件用错那一份的来源。dsh 会忽略这个标记——它的检查只读
+凡是运行中的 dsh 已经提供的 peer——`@deepseek-ai/dsh`、`@deepseek-ai/cordis`、
+`@deepseek-ai/dsh-session-store`，以及 `dsh-llm` / `dsh-tools` /
+`dsh-storage-domain` 三个服务——都在 `peerDependenciesMeta` 里标为 `optional`，这样
+npm 和 profile 安装都不会各自再拉一份：它们由 launcher 提供，而“需要共享实例的包
+存在两份”正是插件用错那一份的来源。dsh 会忽略这个标记——它的检查只读
 `peerDependencies`——所以上面的范围在安装时和启动时依旧生效。
 
 ```bash
@@ -57,10 +63,10 @@ dsh plugin --profile web add dsh-hypatia-auto-memory
 
 对其它 profile（desktop、dsh-tui）重复以上步骤。安装后重启 profile。
 
-浏览器半——设置卡片与会话里的记忆标签页——预构建在 `lib/client.js` 中，随包发布。如果
-你改了 `src/client/*`，在本目录运行 `npm install && npm run build` 重新生成它；当 DSH
-checkout 里 `pnpm run dev:web` 处于运行状态时，client-plugin 的改动无需整页刷新即可
-热更新。
+浏览器半——设置卡片、对话框记忆 chip 与会话里的记忆标签页——预构建在 `lib/client.js`
+中，随包发布。如果你改了 `src/client/*`，在本目录运行 `npm install && npm run build`
+重新生成它；当 DSH checkout 里 `pnpm run dev:web` 处于运行状态时，client-plugin 的
+改动无需整页刷新即可热更新。
 
 **替换 `dsh-hypatia`：** 把它从 profile 移除并重启。
 
@@ -76,74 +82,76 @@ dsh plugin --profile web remove dsh-hypatia
 磁盘上**同名技能**——`~/.agents/skills`、`~/.dsh/skills`、自定义目录，或项目的
 `.dsh/skills` / `.agents/skills`——在每个 Agent 会话里同样会胜出。DSH 的技能
 registry 按 scope 分层：最近一层的同名条目直接胜出，rank（project > plugin >
-user）只在一层内打破平局。Agent 预设（`st`、`standard`、…）会在预设层挂载自己的
-文件系统技能提供者，比本插件的全局注册更靠近 Agent。这包括 `hypatia skill install
---agent codex` 写到 `~/.agents/skills` 的规范 `hypatia-memory`：它是 Agent 驱动的
-协议，需要 DSH 没有的宿主 hook。删掉这样一份拷贝，或把它移出 skills 目录；原地改
-目录名不够，因为 DSH 是按 frontmatter 里的 `name` 来命名技能的。启动告警会指出
-目录名。技能中心展示的是全局视图，所以它可能把本插件列为某技能的提供者，而会话
-实际加载的是磁盘拷贝。
+user）只在一层内打破平局。Agent 预设（`standard`、…）会在预设层挂载自己的文件系统
+技能提供者，比本插件的全局注册更靠近 Agent。这包括 `hypatia skill install --agent
+codex` 写到 `~/.agents/skills` 的规范 `hypatia-memory`：它是 Agent 驱动的协议，需要
+DSH 没有的宿主 hook。删掉这样一份拷贝，或把它移出 skills 目录；原地改目录名不够，
+因为 DSH 是按 frontmatter 里的 `name` 来命名技能的。启动告警会指出目录名。技能中心
+展示的是全局视图，所以它可能把本插件列为某技能的提供者，而会话实际加载的是磁盘
+拷贝。
 
-## Agent 预设：smart-memory（长程记忆）
+## 记忆纪律与会话开关
 
-本插件包内置一个 Agent 预设。`cordis.patch.yml` 插入一行 `preset-smart-memory`
-声明 `@deepseek-ai/dsh-agent-preset`、`config.id: smart-memory`，因此是 profile 的
-bundle 层把它送进 Agent 预设选择器，与自带的 `standard`、`ptc`、`minimal` 并列：
-装上插件就有一个「记忆优先」的 Agent 可用，不必再手写 profile 补丁。
+**纪律由插件注入，不依赖预设。** `hypatia-auto-memory` 注册一个独立的 system prompt
+section `hypatia:memory-discipline`，位置紧跟 persona 前缀之后
+（`order = DEPLOYMENT_PERSONA_PREFIX + 1`，`interpolate: false`）。所以只要本插件启用，
+`standard` 或任何其它预设的会话都自带记忆纪律，而预设自己的人设与工具面保持不变。
+文本在 `src/discipline.js`，就是原来的「记忆优先」纪律去掉 `{{model}}` 身份句（身份句
+由各预设自身的 persona 提供）；命令与查询配方仍由 `hypatia-memory` 技能承载。在插件
+配置里设 `discipline: false` 可为整个 profile 关掉这段 section。
 
-**它承载的是分工里「读」的那一半，仅此而已。** 这里的写入本来就是自动的——日志
-记录、巩固、会话开场的规则种子。预设承载的是自动层做不到的纪律：**什么时候必须去
-查**（制定计划前、每个里程碑、出现陌生内部名称或眼熟的 bug 时、任何破坏性操作之前
-——commit、push、删除或覆盖、改配置、安装或升级、迁移、发布——用户提到历史时，以及
-长程任务中的周期性回顾），检索质量要求（查询写成概念而非用户原话；想法用
-`hypatia similar`，精确标识符用 `hypatia search`；始终排除运维层），以及唯一一条
-后台流程无法强制执行的写入规则：用户给出的永久性规则、禁忌或纠正立即落库，且对已存在
-条目用 `knowledge-update`，而不是删除后重建。
+**会话开关。** 状态是追加在会话日志里的一条可忽略插件记录：
 
-人设规定的是*什么时候*，`hypatia-memory` 技能承载的是*怎么做*——命令、参数，以及
-shelf 与 scope 的规则。预设刻意不重述这套协议，也不挂载它：它只是提示词，不是第二个
-提供者，所以在工作涉及记忆时加载该技能。
-
-**工具集。** 即 `standard` 的花名册去掉 plan mode 组与 `present`（web profile 下
-46 个工具）。它的子插件——`@deepseek-ai/dsh-persona`、各 `dsh-tool-*` 行、
-`dsh-skill-filesystem`——来自 dsh 安装本身，**刻意不**作为本包的依赖；由 launcher
-提供。
-
-**这里不挂载插件自身的任何机制。** 预设不会启动第二个 collector、consolidator、
-recall 监听或自动批准。那些属于上面那行 `hypatia-auto-memory`，且无论会话跑在哪个
-预设下行为一致；因此用本预设的会话写记忆的方式与 `standard` 完全相同。
-
-**怎么选。** 在新会话的预设选择器里选「长程记忆」，或在 profile 自己的补丁文件里把它
-设为该界面的默认值：
-
-```yaml
-- id: agent-preset-registry
-  name: '@deepseek-ai/dsh-agent-preset-registry'
-  config:
-    selectedDefault: smart-memory
+```
+plugin:dsh-hypatia-auto-memory/memory-mode   { enabled: boolean }
 ```
 
-**替换手写的那一份。** 如果你在本预设随包分发之前自己声明过它，请删掉那份拷贝。包内的
-行刻意沿用 row id `preset-smart-memory`，而同名 row id 的两行会折叠为靠后的那一行
-——profile 的补丁文件在所有 bundle 层**之后**应用，所以残留的拷贝会取胜并遮蔽包内
-声明；插件管理器随后会把该行报成 `unaddressable`，因为同一个 id 出现了两个候选行。
-另一种失败是两行**不同** row id 声明同一个 `config.id`：registry 会用
-`Duplicate agent preset: smart-memory` 拒绝第二次注册。在原处留一段注释即可。
+无记录 = **开**。最后一条有效记录胜出；`{enabled}` 是绝对值，无效 payload 被忽略而不是
+被猜测。resume 与 fork 随日志前缀继承这个记录。新 spawn 的子代理没有继承前缀，因此
+创建时会按父会话当时的有效模式写一条自己的记录；带继承前缀的 fork 已经带了这些记录。
+子会话自己的显式记录（例如在子会话里执行 `/memory`）压过继承；没有自身记录的新子会话
+跟随当前父会话。
 
-**行名只能是包根，不能是「包名/工具名」。** `config.plugins` 的每一行都是 loader
-entry，`name` 必须能作为模块解析，所以只能写
-`@deepseek-ai/dsh-tool-subagent-control`，不能写
-`@deepseek-ai/dsh-tool-subagent-control/list-agents`。dsh 0.2.1 起不再发布按工具拆分的
-子路径导出（上游提交 `4df09d37d5`，2026-10-17，*register shared control tools
-together*），这种行 import 会被拒绝、fiber 永远建不起来，注册表把整份预设标成
-invalid，**任何**用该预设新建的会话都直接报
-`agent-preset/invalid: <row id> (@scope/package/tool): never started`。
+- **斜杠命令：** `/memory off`、`/memory on`、`/memory status`（不带参数也查询状态）。
+  它注册在宿主 commands 服务上，不触发模型轮次。设置成与当前相同的值是无操作，不会
+  追加记录。
+- **对话框 chip：** 位于 `conversation.input.left`，与权限、plan 同一行；空白 hero
+  新会话同样渲染。它读取 `hypatiaMemoryMode` session projection（wire view
+  `{ enabled: boolean }`），点击时调用 `remote.commands.execute(sessionId,
+  '/memory off' | '/memory on', [])`——与手敲命令同一条路径。执行期间显示 pending，
+  失败时保持旧状态并展示错误，不做长期乐观状态。投影缺失时 chip 不渲染；缺
+  `remote.commands` 时报错而不是崩溃。
+- **off 时停什么：** 纪律 section 换成一句明确的关闭声明（不是空串，避免此前已注入的
+  完整纪律看起来仍有效）；跳过 recall 预载（种子改为首个 `agent/pre-step` 时按当时
+  状态惰性注入，每个会话一次）；collector 不写任何 `msg-*`/`sum-*`/`wu-*`；off 区间
+  只前移水位、`/memory on` 恢复后不补写；队列里尚未执行的同会话 consolidate / cascade
+  / session-node 任务出队即丢弃（已在执行的允许完成）；`hypatia_summarize` 与
+  `/hypatia-summarize` 以 `memory-off` 原因拒绝。
+- **off 不做什么：** 已写入的记忆不删；已注入的 recall 种子不撤回；`/memory` 命令与
+  chip 本身仍可用（否则回不到 on）。不阻止 Agent 用 bash 手动调 `hypatia` CLI——那
+  需要工具面限制，是另一层。
+- **层级：** 部署总闸 `enabled`、子系统开关（`collector.enabled`、`recall.enabled`、
+  `preloadRulesTaboos`、`consolidation.enabled`）与会话模式取 AND。
 
-2.4.4 就是这样踩的（`长程记忆` 里残留一行 `tool-subagent-list-agents`），2.4.5 删掉。
-工具本身没消失：control 插件的 `apply()` 把 `send_message` / `interrupt_agent` /
-`list_agents` 一起注册，上面那一行插件行就覆盖了三个工具。守卫两处：
-`test/preset-rows.test.mjs`（行不是包根就红）与 `scripts/check-preset-rows.mjs`
-（升级 dsh 后按当前安装把每行真解析一遍；没有可解析的安装时报 `UNKNOWN` 而不是通过）。
+## 升级到 3.0.0
+
+3.0.0 是 breaking release：`smart-memory`（长程记忆）预设被移除，dsh 支持范围也提高了。
+
+1. **移除了随包的 `smart-memory` 预设。** 记忆纪律改由插件的
+   `hypatia:memory-discipline` section 注入，`standard` 等任意预设的会话都自带，不再
+   需要选择预设。
+2. **升级前**把 profile 里 `agent-preset-registry` 的 `selectedDefault`（和/或
+   `default`，若有）从 `smart-memory` 改为 `standard`（或删掉该行回落到宿主默认）。
+   不改的话，新会话创建会报 `agent-preset/not-found`。
+3. **历史里以 `agentPreset: smart-memory` 记录过的会话**升级后在恢复/重建时同样报
+   `agent-preset/not-found`；不提供这类会话的迁移。这是 breaking 的已知代价。
+4. **删掉 profile 里手写的 `preset-smart-memory` override**（若曾为本地修复复制过）。
+   bundle 不再遮蔽或合并它；留着它就指向 bundle 已不再提供的预设行。
+5. **记忆数据不受影响。** hypatia shelf 里已写入的条目不会被删除或改写。`present`
+   已在 standard 花名册里，IM 文件交付不需要预设补丁。
+6. **版本下限变化：** dsh 只支持 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`（更低版本被 dsh 的
+   peer 检查拒绝）；hypatia 必须 ≥ 4.1.0（启动/首次调用时检查，旧的二进制报明确的版本
+   错误）。详见 *安装*。
 
 ## 工作原理
 
@@ -161,7 +169,7 @@ collect fiber 拆除 ──▶ 对每个仍打开的会话做同样的收尾，�
                      consolidation backfill）
 显式请求 ──▶ /hypatia-summarize（不过模型）| hypatia_summarize | 记忆标签页按钮
                      ──▶ 同一个 consolidate 任务，但跳过阈值
-agent/created ──▶ rules/taboos inject()
+agent/pre-step ──▶ rules/taboos 种子追加到该步（惰性、一次、按会话模式门控）
 ```
 
 - **传输**是一个私有的 `hypatia mcp` 进程：在 subprocess service 上通过 stdio 走
@@ -181,10 +189,10 @@ agent/created ──▶ rules/taboos inject()
   被找到，而设置卡片的 shelf 列表始终来自 `hypatia list`。一个调用超过 30 秒期限会
   杀掉进程，正如 CLI 路径会杀掉命令一样；下一次调用会另起一个。
 
-  `transport: cli` 恢复为每次调用一条 CLI 命令。一个提供不了可用 MCP 的二进制——
-  没有 `mcp` 子命令、缺少本插件调用的某个工具、或握手返回错误——会让插件在 profile
-  重载前一直用 CLI。其它任何启动失败只让那一次调用失败，下一次仍会再试 MCP：一个
-  完全无法启动的二进制走 CLI 也会失败，而一次超时或崩溃的启动未必会重演。
+  `transport: cli` 是显式排障选项：每次调用一条 CLI 命令。没有 MCP→CLI 自动回退：
+  一个提供不了可用 MCP 的二进制（没有 `mcp` 子命令、缺少本插件调用的某个工具、或
+  握手返回错误）会以明确的 `MCP_UNAVAILABLE` 错误失败，提示需要 hypatia ≥ 4.1.0 或
+  显式设置 `transport: cli`。其它任何启动失败只让那一次调用失败，下一次仍会再试 MCP。
 
 - **Collector** 记录人类的 `user/message` 和 `assistant/message`，脱敏密钥、按消息
   发送时间把相对日期改写为绝对日期、对用户和助手文本都设上限，并排入幂等的日志
@@ -315,12 +323,14 @@ agent/created ──▶ rules/taboos inject()
   `inheritedEventCount`、`seq` 和 `header`，所以一个不会再被重新打开的尾部仍能变成
   知识。没有 `sessionPersistence` 的组合行为照旧：任务等待。
 
-- **Recall** 在会话启动时预载项目/全局的 rules 和 taboos。除此之外什么都不推送，
-  除了一行在 shelf 不是 `default` 时指明 shelf 名字，好让 Agent 自己的 `hypatia`
-  调用去插件写入的地方找。检索由 Agent 通过随包技能完成，这正是
+- **Recall** 在会话的第一个 `agent/pre-step` 惰性预载项目/全局 rules 与 taboos，
+  每个会话一次，按当时的会话记忆模式决定。种子在 `await next()` 之后追加到该步的
+  messages 里，所以 waterfall（含 DSH 自己的运行时上下文段）仍会运行；第一步时
+  off 的会话不会收到种子，前缀里已带种子的 fork 不会重复注入。除此之外什么都不
+  推送，除了一行在 shelf 不是 `default` 时指明 shelf 名字，好让 Agent 自己的
+  `hypatia` 调用去插件写入的地方找。检索由 Agent 通过随包技能完成，这正是
   [`memory-nolinear.md`](https://github.com/MarchLiu/hypatia/blob/main/docs/memory-nolinear.md)
-  为那些持有上下文、能调用工具的 Agent 所开出的方案；此前的每轮注入器还会因为从
-  `agent/pre-step` 返回而不调用 `next()`，否决掉 DSH 自己的运行时上下文段。
+  为那些持有上下文、能调用工具的 Agent 所开出的方案。
 
 - **Auto-approve** 只回答 Agent 自己的 bash `hypatia` 调用的审批请求，而且仅限这些：
   可执行词必须是一个可信的 basename（去掉 `KEY=value` 前缀之后），并且命令在
@@ -379,16 +389,14 @@ agent/created ──▶ rules/taboos inject()
 
 ## 配置
 
-插件的 cordis `Config` 就是它的配置表单。dsh ≥ 0.1.7 把插件的 Config schema 投影到
-侧边栏的**「插件」页**，卡片渲染在该 bundle 自己的页面上；如果某个部署的 profile
-不渲染这个页面，同一张卡片会退到**「设置 → 内置插件」**里作为一个标签页。卡片落在
-存在的那个位置上，并在两者之间迁移时绝不会同时出现（`src/client/plugin-card-seat.ts`）。
-在 bundle 自己的页面上，卡片默认收起成一行标题——那一页已经写了插件名；退到「设置」
-标签页时默认展开。收起不会丢掉暂存的编辑，但在点保存之前不写入任何东西，离开页面即丢弃。
-下面每个字段保存即生效，无需重载 profile。配置以插件条目 `config:`
-的形式存进 profile patch；0.1.7 之前的 `settings.yaml` 段落会在首次启动时被一次性导入。
-所有字段可选，展示的是默认值。空白的巩固路由在保存时就被拒绝；重复的路由在运行时被丢弃
-并记一条警告。
+插件的 cordis `Config` 就是它的配置表单。dsh 把插件的 Config schema 投影到侧边栏的
+**「插件」页**，卡片通过带 key 的 `plugins.bundle.config` 位置渲染在该 bundle 自己的页面上
+（`src/client/plugin-card-seat.ts`）；旧的「设置」标签页回退依赖一个在受支持 dsh 版本上
+已不再发布的包，3.0.0 已把它移除。卡片默认收起成一行标题——那一页已经写了插件名。收起
+不会丢掉暂存的编辑，但在点保存之前不写入任何东西，离开页面即丢弃。下面每个字段保存即
+生效，无需重载 profile。配置以插件条目 `config:` 的形式存进 profile patch。所有字段
+可选，展示的是默认值。空白的巩固路由在保存时就被拒绝；重复的路由在运行时被丢弃并记
+一条警告。
 
 **`consolidation.models` 是优先级顺序，不是轮换。** 一个任务的第一次尝试走第一条路由，
 之后每次重试降级到下一条，超出列表长度时复用最后一条。两个需要知道的后果：一个任务能触达
@@ -407,9 +415,10 @@ agent/created ──▶ rules/taboos inject()
 hypatia-auto-memory:
   enabled: true
   binaries: [hypatia]
-  transport: mcp                 # 或 cli；没有 `mcp` 的二进制回退到 cli
+  transport: mcp                 # 或 cli（显式排障；不会自动回退）
   shelf: default                 # 所有条目写入/查找的地方；启动时读取（见下）
   autoApprove: true              # 批准 Agent 自己的纯 `hypatia …` bash 调用
+  discipline: true               # 向每个预设的 system prompt 注入 hypatia:memory-discipline
   collector:
     enabled: true
     maxAssistantChars: 8000      # 每条消息在截断标记前的上限
@@ -460,9 +469,8 @@ bundle 行上的 cordis config 块只承载技能打包：
 ```
 
 `enabled`、`shelf` 和 `autoApprove` 在采集器启动时读取，所以保存其中任一项的改动都会
-重启采集器（排空队列、重新打开状态）；其它开关原地生效。0.1.7 之前的 `settings.yaml`
-也是靠这次重启生效的：dsh 在所有插件启动之后才导入它，而采集器本身会等到那一刻才启动，
-所以基本不会先按默认值跑起来。
+重启采集器（排空队列、重新打开状态）；其它开关原地生效。`discipline` 也是即时生效：
+关掉后下一次 prompt 组装时该 section 不贡献文本，不影响会话开关、recall、采集与巩固。
 
 ### 选择 shelf
 
@@ -563,20 +571,19 @@ shelf 清单本来就不是配置，而设置域现在只投影插件的 Config 
 - **没有宿主摘要就没有 `session-<id>` 节点。** 协议禁止凭空捏造，DSH 也不发自己的
   session-summary 事件；节点在出现 `session/title` 或 `compaction/summary` 时由它们
   构建。
-- **插件尚未使用 `knowledge-update`。** hypatia 在 #20 加入它（保留 `created_at`、
-  丢弃旧向量并在下次 flush 时重新嵌入），但更旧的二进制没有，所以插件仍从不在原地
-  编辑条目：第二个会话标题不会替换第一个，工作单元也从不重写。
+- **原地更新只用于会话节点。** `writer.writeSessionNode` 在后续的宿主标题或
+  compaction 摘要与已存的 `session-<id>` 正文不同时调用 `knowledge-update`，保留
+  `created_at`、tags 与 scopes，只传 `data` 和 `embed: false`。消息、span 摘要和
+  工作单元仍按名字不可变：名字由内容或窗口推导，重复时跳过而不是重写。
 - **`knowledge-update --data=""` 会清空正文，且没有回滚。** hypatia 给什么存什么，
   两种情况都打印 `Updated knowledge: <name>`——tags、scopes、`created_at` 全在，
-  文字没了；纯空白 payload 是同一个事故（在 4.0.0 上实测）。插件自己从不调用这个命令
-  （见上一条），但手写规则的 agent 会，而丢记忆的写法就是 `--data="$(cat …)"` 里的
-  文件从未生成。因此这道防线放在指令层：`hypatia-memory` 技能与 `smart-memory`
-  预设都要求先确认 payload 含非空白字符、再传、再用 `knowledge-get` 回读。
+  文字没了；纯空白 payload 是同一个事故（在 4.0.0 上实测）。插件自己的更新路径只发送
+  去掉首尾空白后非空的标题；`hypatia-memory` 技能仍要求 Agent 手写更新规则字节前先确认
+  payload 含非空白字符、再传、再用 `knowledge-get` 回读。
 - **重复的 `knowledge-create` 靠错误文本识别。** hypatia 对知识条目没有 upsert，所以
   `hypatia-cli.js` 识别 `UNIQUE constraint failed:` / `duplicate key` 使重放幂等。
-  `statement-create` 自 hypatia #20 起自身幂等（重复执行退出 0 并打印 `Statement
-  already exists`）；更旧的二进制走同样的错误文本路径。匹配被限制在一个函数内，
-  `test/integration` 接受两种 statement 行为。
+  `statement-create` 在 4.1.0 下限上自身幂等（重复执行退出 0 并打印 `Statement
+  already exists`）。匹配被限制在一个函数内。
 - **已嵌入的仍是嵌入的。** 日志层在写入时退出向量索引，所以这个版本之前写的、或
   由一个没有 `--no-embed` 的 hypatia 写的条目和边保留它们的向量，会继续出现在
   `similar` 里。`skip_tags` + `backfill` 收回知识条目的（见*故障模式*）；边除了删除
@@ -607,7 +614,7 @@ shelf 清单本来就不是配置，而设置域现在只投影插件的 Config 
 ```
 dsh-hypatia-auto-memory/
 ├── package.json          # bundle + client manifest、依赖
-├── cordis.patch.yml      # bundle 层：插件行 + smart-memory 预设
+├── cordis.patch.yml      # bundle 层：只有插件行（3.0.0 起不再带预设）
 ├── tsconfig.json         # 浏览器 TS/TSX 类型检查配置
 ├── tsconfig.build.json   # client bundle 的声明产物
 ├── tsdown.config.ts      # 浏览器 CJS 工厂构建
@@ -619,7 +626,7 @@ dsh-hypatia-auto-memory/
 │   ├── collector.js      # session/event 过滤、台账、回填
 │   ├── content-policy.js # 脱敏、日期、上限、slug（纯函数）
 │   ├── queue.js          # 带重试/dispose 的持久化每会话队列
-│   ├── hypatia-client.js # 传输切换：MCP、CLI 回退
+│   ├── hypatia-client.js # 传输切换：MCP 或显式 CLI，含版本下限检查
 │   ├── hypatia-mcp.js    # 私有 `hypatia mcp` 连接 + 结果映射
 │   ├── hypatia-cli.js    # 仅 argv 的子进程包装
 │   ├── writer.js         # 幂等 get-before-create 写入
@@ -629,16 +636,22 @@ dsh-hypatia-auto-memory/
 │   ├── memory-status.js  # 两张状态表按会话折叠（纯函数）
 │   ├── memory-api.js     # 记忆标签页与 shelf 清单；含唯一的写路由
 │   ├── on-demand.js      # /hypatia-summarize 与 hypatia_summarize 工具
-│   ├── recall.js         # 会话启动时的 rules/taboos 预载
+│   ├── discipline.js     # hypatia:memory-discipline section 与开/关文本
+│   ├── memory-mode.js    # 会话记忆模式记录折叠、区间与缓存
+│   ├── memory-command.js # /memory on|off|status 命令
+│   ├── memory-projection.js # hypatiaMemoryMode 会话投影
+│   ├── recall.js         # 首个 pre-step 的惰性 rules/taboos 种子
 │   ├── auto-approve.js   # 批准 Agent 自己的纯 bash hypatia 调用
 │   ├── skills.js         # 随包技能注册（从不遮蔽其它提供者）
 │   ├── status.js         # 计数器 + 结构化日志
-│   └── client/           # 设置卡片 + 记忆标签页
+│   └── client/           # 设置卡片 + 记忆标签页 + 对话框记忆 chip
 │       ├── index.tsx     # client 插件入口 + slot 注册
 │       ├── SettingsCard.tsx
+│       ├── MemoryModeChip.tsx # conversation.input.left 会话记忆开关
+│       ├── memory-mode-command.ts # chip 的 /memory 命令执行助手
 │       ├── MemoryView.tsx     # 记忆标签页主体
 │       ├── memory-client.ts   # 它的请求与合并规则（纯函数）
-│       ├── plugin-card-seat.ts # 卡片落座：官方「插件」页，否则设置标签页
+│       ├── plugin-card-seat.ts # 卡片落座：官方「插件」页的 keyed seat
 │       ├── shelves.ts    # shelf 下拉选项（清单来自 /shelves 路由）
 │       └── slot-contract.ts
 ├── lib/

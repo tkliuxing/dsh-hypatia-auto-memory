@@ -4,28 +4,30 @@ import assert from 'node:assert/strict'
 import { createWriter } from '../src/writer.js'
 
 /**
- * In-memory hypatia CLI stub with scripted behaviors. `features` is what the
- * binary would report; the default is one that embeds on request but cannot
- * filter `similar`, so the over-fetch path is the one most tests exercise.
+ * In-memory hypatia CLI stub with scripted behaviors. The 4.1.0 floor means
+ * every capability (`--no-embed`, tag exclusion, delete, update) is always on.
  */
 function makeStub({
   existing = new Set(),
+  contents = {},
   searchRows = [],
   similarRows = [],
   failCreate = false,
-  features = { noEmbed: true, similarFilters: false, deleteKnowledge: true },
 } = {}) {
-  const calls = { get: [], create: [], statements: [], similar: [], delete: [] }
+  const calls = { get: [], create: [], update: [], statements: [], similar: [], delete: [] }
   const stub = {
     calls,
-    async features() {
-      return features
-    },
     async knowledgeGet(name) {
       calls.get.push(name)
       return existing.has(name)
-        ? { found: true, name, content: {} }
+        ? { found: true, name, content: contents[name] ?? {} }
         : { found: false }
+    },
+    async knowledgeUpdate(name, entry) {
+      calls.update.push({ name, entry })
+      existing.add(name)
+      if (entry.data !== undefined) contents[name] = { data: entry.data }
+      return { name, changed: true }
     },
     async knowledgeCreate(name, entry) {
       calls.create.push({ name, entry })
@@ -236,7 +238,6 @@ test('the candidate fetch excludes the operational layer in the query where the 
   // to be thrown away. The name-prefix filter stays for an entry that lost its
   // tags.
   const stub = makeStub({
-    features: { noEmbed: true, similarFilters: true },
     similarRows: [
       { name: 'sum-untagged-0-9', content: { tags: [] }, distance: 0.01 },
       { name: 'wu-real-memory-aabbccdd', content: { tags: ['memory', 'work-unit'] }, distance: 0.2 },
@@ -258,44 +259,6 @@ test('the candidate fetch excludes the operational layer in the query where the 
     ['hypatia-dream-run', 'message', 'session', 'summary'],
   )
   assert.deepEqual(seen, [['wu-real-memory-aabbccdd']])
-})
-
-test('the candidate fetch oversamples on a binary whose similar cannot exclude tags', async () => {
-  // Before hypatia #35, `hypatia similar` took only target/limit/shelf — no tag
-  // or scope filter — and the operational layer both outnumbers knowledge and
-  // scores NEARER: a raw `msg-*` holds the very words the unit was extracted
-  // from. Measured on a live shelf: 7 of the nearest 10 rows were operational.
-  // Asking for exactly the number wanted therefore left one candidate, often
-  // none, and every write silently degraded to "no relationship".
-  const operational = Array.from({ length: 7 }, (_, index) => ({
-    name: `msg-s1-${index}`,
-    content: { tags: ['message'] },
-    distance: 0.01 * (index + 1),
-  }))
-  const stub = makeStub({
-    similarRows: [...operational, { name: 'wu-real-memory-aabbccdd', content: { tags: ['memory', 'work-unit'] }, distance: 0.2 }],
-  })
-  const seen = []
-  const writer = createWriter(stub, {
-    status: makeStatus(),
-    adjudicate: async (_unit, candidates) => {
-      seen.push(candidates.map((row) => row.name))
-      return { verdict: 'extends', target: 'wu-real-memory-aabbccdd' }
-    },
-  })
-  await writer.writeWorkUnit(unitFixture())
-
-  assert.equal(stub.calls.similar[0].options.limit, 20, 'five wanted, twenty fetched')
-  assert.deepEqual(seen, [['wu-real-memory-aabbccdd']], 'the real relative survived seven nearer log rows')
-})
-
-test('the oversampled fetch has a ceiling', async () => {
-  // Rows travel back through the CLI in full, so the multiplier cannot run away.
-  const stub = makeStub()
-  const writer = createWriter(stub, { status: makeStatus(), adjudicate: async () => undefined })
-  await writer.writeWorkUnit(unitFixture({ candidateLimit: 20 }))
-
-  assert.equal(stub.calls.similar[0].options.limit, 40)
 })
 
 test('writeWorkUnit drops candidates beyond the distance floor', async () => {
@@ -406,22 +369,50 @@ test('a withdrawal of something never written costs one lookup and nothing else'
   assert.deepEqual(stub.calls.create, [])
 })
 
-test('a shelf that cannot delete skips the retraction and says so once', async () => {
-  // `knowledge-delete` arrived in hypatia #22. On an older shelf the withdrawal
-  // has to degrade to "not written again" — the range-anchored decision still
-  // holds — rather than failing the span.
+test('writeSessionNode refreshes an existing node in place with knowledgeUpdate', async () => {
   const stub = makeStub({
-    existing: new Set(['msg-s1-7']),
-    features: { noEmbed: true, similarFilters: false, deleteKnowledge: false },
+    existing: new Set(['session-s1']),
+    contents: { 'session-s1': { data: 'Old title' } },
   })
   const status = makeStatus()
   const writer = createWriter(stub, { status })
-  assert.equal((await writer.retractMessage({ sessionId: 's1', index: 7 })).retracted, false)
-  assert.equal((await writer.retractMessage({ sessionId: 's1', index: 8 })).retracted, false)
+  const result = await writer.writeSessionNode({
+    sessionId: 's1', markdown: 'New title', project: 'demo', linkFrom: 1, linkTo: 2,
+  })
+  assert.equal(result.written, true)
+  assert.deepEqual(stub.calls.update, [{ name: 'session-s1', entry: { data: 'New title', embed: false } }])
+  assert.equal(stub.calls.create.length, 0, 'no duplicate create')
+  assert.deepEqual(stub.calls.statements.map((s) => [s.head, s.relation, s.tail]), [['msg-s1-1', 'belongTo', 'session-s1']])
+  assert.equal(status.counts.get('updated'), 1)
+})
 
-  assert.deepEqual(stub.calls.delete, [])
-  assert.equal(status.warnings.length, 1, 'warned once for the run, not once per message')
-  assert.match(status.warnings[0], /no knowledge-delete/)
+test('writeSessionNode does not update when the stored title is unchanged or the call only settles edges', async () => {
+  const stub = makeStub({
+    existing: new Set(['session-s1']),
+    contents: { 'session-s1': { data: 'Same title' } },
+  })
+  const writer = createWriter(stub, { status: makeStatus() })
+  const same = await writer.writeSessionNode({
+    sessionId: 's1', markdown: 'Same title', project: 'demo', linkFrom: 0, linkTo: 0,
+  })
+  assert.equal(same.written, false)
+  const settle = await writer.writeSessionNode({
+    sessionId: 's1', markdown: '', project: 'demo', linkFrom: 0, linkTo: 1,
+  })
+  assert.equal(settle.links, 1)
+  assert.deepEqual(stub.calls.update, [], 'an empty log-path call never clears the node body')
+  assert.equal(stub.calls.create.length, 0)
+})
+
+test('a missing node is not created by an empty log-path call', async () => {
+  const stub = makeStub()
+  const writer = createWriter(stub, { status: makeStatus() })
+  const result = await writer.writeSessionNode({
+    sessionId: 's1', markdown: '', project: 'demo', linkFrom: 0, linkTo: 2,
+  })
+  assert.deepEqual(result, { name: 'session-s1', written: false, links: 0 })
+  assert.equal(stub.calls.create.length, 0)
+  assert.equal(stub.calls.statements.length, 0)
 })
 
 test('writeSessionNode skips withdrawn ordinals but still links the rest', async () => {
@@ -471,15 +462,18 @@ test('writeSessionNode creates the node and links the message range it is given'
 })
 
 test('writeSessionNode links only the range still owed, never re-linking', async () => {
-  const stub = makeStub({ existing: new Set(['session-s1']) })
+  const stub = makeStub({
+    existing: new Set(['session-s1']),
+    contents: { 'session-s1': { data: 'ignored, the entry already exists' } },
+  })
   const writer = createWriter(stub, { status: makeStatus() })
   const result = await writer.writeSessionNode({
     sessionId: 's1', markdown: 'ignored, the entry already exists', project: 'demo',
     linkFrom: 3, linkTo: 5,
   })
 
-  // hypatia has no `knowledge-update`, so a later title cannot replace the
-  // first — the original stands and only the owed edges are added.
+  // The stored title is unchanged, so no update is sent and only the owed
+  // edges are added.
   assert.equal(result.written, false)
   assert.equal(stub.calls.create.length, 0)
   assert.deepEqual(stub.calls.statements.map((s) => s.head), ['msg-s1-3', 'msg-s1-4'])

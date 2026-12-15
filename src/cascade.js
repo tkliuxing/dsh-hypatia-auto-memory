@@ -87,7 +87,7 @@ function archiveInstruction(level, count) {
  * }} deps - `reasoning` is shared with the consolidator (index.js), so one
  * capability cache and one set of warnings cover both executors.
  */
-export function createCascade({ cli, llm, selectRoute, getConfig, status, modelLog = NULL_MODEL_LOG, reasoning }) {
+export function createCascade({ cli, llm, selectRoute, getConfig, status, modelLog = NULL_MODEL_LOG, reasoning, isEnabled = async () => true }) {
   const effortFor = reasoning ?? createReasoningResolver({ llm, status })
 
   /**
@@ -184,6 +184,9 @@ export function createCascade({ cli, llm, selectRoute, getConfig, status, modelL
     const config = getConfig()
     const consolidation = config.consolidation
     if (consolidation.cascade?.enabled === false) return
+    // A queued cascade for a session switched off before it ran is dropped at
+    // dequeue time; nothing is archived into the shelf while memory is off.
+    if (!(await isEnabled(task.sessionId))) return
     const batchSize = consolidation.cascade?.batchSize ?? 16
     // Same priority order as consolidation: the first attempt archives on the
     // preferred route, a retry degrades. The run picks once and archives every

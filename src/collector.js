@@ -24,6 +24,12 @@ import {
   redactSecrets,
 } from './content-policy.js'
 import { EMPTY_PROGRESS, advanceProgress } from './progress.js'
+import {
+  MEMORY_MODE_RECORD,
+  eventsInRanges,
+  isValidModeData,
+  loggableRanges,
+} from './memory-mode.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -134,6 +140,23 @@ export function countLoggableMessages(events) {
     if (isLoggableMessage(event)) count += 1
   }
   return count
+}
+
+/**
+ * Dense ordinal count of loggable messages in `[fromSeq, toSeq)` that fall in
+ * an on interval of the session's memory-mode fold. Off-interval messages are
+ * never stored and must not take an ordinal, so the entries written stay dense.
+ *
+ * @param {readonly any[]} log - the whole readable session log
+ * @param {number} fromSeq
+ * @param {number} toSeq
+ * @returns {number}
+ */
+export function countModeLoggableMessages(log, fromSeq, toSeq) {
+  const events = log ?? []
+  const ranges = loggableRanges(events, fromSeq, toSeq)
+  const inRange = eventsInRanges(events, ranges).filter((event) => event.seq >= fromSeq && event.seq < toSeq)
+  return countLoggableMessages(inRange)
 }
 
 /**
@@ -298,7 +321,7 @@ export function withdrawalWork({ log, prefix, fromSeq, inherited = 0 }) {
  *   onTurnEnd: (sessionId: string, turn: number) => void,
  * }} deps
  */
-export function createCollector({ ctx, queue, progress, getConfig, status, onTurnEnd, onSessionEnd }) {
+export function createCollector({ ctx, queue, progress, getConfig, status, onTurnEnd, onSessionEnd, modeOf = () => true }) {
   /** @type {Map<string, string>} sessionId -> resolved project scope. */
   const projects = new Map()
   /** @type {Map<string, number>} sessionId -> unconsolidated token estimate. */
@@ -319,6 +342,15 @@ export function createCollector({ ctx, queue, progress, getConfig, status, onTur
   const detached = new Map()
 
   const sessionIdOf = (session) => String(session?.header?.id ?? session?.id ?? '')
+
+  /** The whole readable session log, or [] for a session double without one. */
+  function fullLog(session) {
+    try {
+      return typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+    } catch {
+      return []
+    }
+  }
 
   /** The live session, or one kept alive only until its queued work drains. */
   function sessionFor(sessionId) {
@@ -420,8 +452,26 @@ export function createCollector({ ctx, queue, progress, getConfig, status, onTur
     // A forked child must not re-log the prefix it inherited from its parent.
     const fromSeq = Math.max(current.lastLoggedSeq, session.inheritedEventCount ?? 0)
     if (toSeq <= fromSeq) return false
+    // Only on-interval messages may be stored. When the whole candidate range
+    // is off there is nothing to enqueue: advance the watermark past it here.
+    // When it contains both on and off intervals, one log task spans the
+    // range and the executor filters every event through the same fold, so the
+    // queue's single-range coalescing can never write an off message.
+    const ranges = loggableRanges(fullLog(session), fromSeq, toSeq)
+    if (ranges.length === 0) {
+      await advanceProgress(progress, id, (value) => ({
+        lastLoggedSeq: Math.max(value.lastLoggedSeq, toSeq),
+      }))
+      return false
+    }
+    // Trim leading/trailing off intervals from the queued range. Internal
+    // gaps (off→on inside one range) stay inside the single task and are
+    // filtered by the executor's same mode fold; the queue's one-range-per-
+    // session coalescing cannot represent disjoint pieces.
+    const taskFrom = ranges[0][0]
+    const taskTo = ranges[ranges.length - 1][1]
     const project = await projectFor(session)
-    await queue.enqueue({ kind: 'log-message', sessionId: id, fromSeq, toSeq, project, immediate })
+    await queue.enqueue({ kind: 'log-message', sessionId: id, fromSeq: taskFrom, toSeq: taskTo, project, immediate })
     return true
   }
 
@@ -444,6 +494,21 @@ export function createCollector({ ctx, queue, progress, getConfig, status, onTur
   const listener = (session, event) => {
     if (session === undefined || event === undefined) return
     if (getConfig().collector?.enabled === false) return
+    // The session memory switch lives in the log as our ignorable plugin
+    // record. On an off boundary, settle the not-yet-logged tail before it
+    // (and advance the watermark past the record); on an on boundary, align
+    // the watermark to the record's seq so the off interval is skipped. A
+    // queued range that spans both is filtered by the executor's mode fold.
+    if (event.type === MEMORY_MODE_RECORD) {
+      if (!isValidModeData(event.data)) return
+      void enqueueUnlogged(session, event.seq, { immediate: true }).catch((error) => {
+        status.error('collector failed to settle the memory-mode boundary', error)
+      })
+      return
+    }
+    // While the session is off nothing is logged, enqueued, accrued or
+    // consolidated. Only a valid memory-mode record (handled above) ends it.
+    if (!modeOf(session)) return
     if (!RECORDED_TYPES.has(event.type)) {
       if (SESSION_SUMMARY_TYPES.has(event.type)) {
         // The task carries the seq, not the text: content is always re-read

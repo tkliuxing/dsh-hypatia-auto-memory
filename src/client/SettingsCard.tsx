@@ -82,27 +82,21 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-/** Which seat renders the card: the bundle's own page on the Plugins page, or the Settings fallback tab. */
-export type SettingsCardSeat = 'official' | 'settings-tab'
+/** The card always occupies the bundle's own page on the Plugins page. */
+export type SettingsCardSeat = 'official'
 
 export type SettingsCardProps = {
   scope: ConfigForm<ConfigShape>
   loadModelCatalog: LoadConsolidationModelCatalog
   loadShelfInventory: LoadShelfInventory
-  /**
-   * The seat this instance occupies. The Plugins page draws the bundle's title
-   * and one-liner above the card, so the card heads itself with the section's
-   * own name there; the Settings tab has no such page, so the card carries the
-   * plugin's name instead and starts expanded.
-   */
+  /** The seat this instance occupies (the official keyed bundle-config seat). */
   seat: SettingsCardSeat
 } & PropsLocale<typeof NS>
 
-export function SettingsCard({ scope, loadModelCatalog, loadShelfInventory, seat, t }: SettingsCardProps) {
+export function SettingsCard({ scope, loadModelCatalog, loadShelfInventory, t }: SettingsCardProps) {
   const bodyId = useId()
-  // Collapsed by default where the page already names the plugin; the Settings
-  // tab is the plugin's whole page, so its card opens.
-  const [open, setOpen] = useState(seat === 'settings-tab')
+  // Collapsed by default: the Plugins page already names the plugin above it.
+  const [open, setOpen] = useState(false)
   const { snap, value } = useScopeValue(scope)
   const disabled = !snap.writable
   const base = useMemo(() => (snap.base ?? {}) as ConfigShape, [snap.base])
@@ -387,14 +381,7 @@ export function SettingsCard({ scope, loadModelCatalog, loadShelfInventory, seat
           onClick={() => { setOpen(value => !value) }}
         >
           <IconChevronDownOutlineRegular className={css.chevron} size={12} aria-hidden="true" />
-          {seat === 'settings-tab'
-            ? (
-              <span className={css.headText}>
-                <span className={css.name}>{t('title')}</span>
-                <span className={css.description}>{t('description')}</span>
-              </span>
-            )
-            : <span className={css.sectionName}>{t('configSection')}</span>}
+          <span className={css.sectionName}>{t('configSection')}</span>
         </button>
         {error !== null
           ? <span className={css.failedPill}>{t('saveFailedShort')}</span>

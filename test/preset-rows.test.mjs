@@ -80,18 +80,16 @@ test('a package root is two path segments, a group row is scaffolding', () => {
   assert.equal(isPackageRoot(''), false)
 })
 
-// The delegation group lost its per-tool row, not its tool: the control plugin
-// root registers list_agents itself (`registerListAgents(ctx)` in its apply()).
-test('the preset still mounts the plugin that registers list_agents', () => {
-  const smartMemory = read(PRESET_PATCH_FILES[0])
-  const controlRows = rowModules(smartMemory)
-    .filter(row => row.name === '@deepseek-ai/dsh-tool-subagent-control')
-  assert.equal(controlRows.length, 1, 'exactly one tool-subagent-control row')
+test('the shipped patch declares no agent preset and no smart-memory row', () => {
+  const root = read(PRESET_PATCH_FILES[0])
+  assert.equal(/^\s*id:\s*preset-smart-memory\s*$/m.test(root), false, 'preset-smart-memory row removed')
+  assert.equal(/^\s*id:\s*smart-memory\s*$/m.test(root), false, 'smart-memory preset id removed')
   assert.equal(
-    rowModules(smartMemory).filter(row => row.name === '@deepseek-ai/dsh-tool-subagent').length,
-    2,
-    'spawn and fork still each have a row',
+    rowModules(root).some(row => row.name === '@deepseek-ai/dsh-agent-preset'),
+    false,
+    'the bundle ships no preset rows at all in 3.0.0',
   )
+  assert.match(root, /^\s*name: dsh-hypatia-auto-memory\s*$/m, 'the plugin row itself remains')
 })
 
 // `compat-preset/` is committed, so both patch files are here in every checkout
@@ -99,15 +97,11 @@ test('the preset still mounts the plugin that registers list_agents', () => {
 // loudly instead of skipping (the skip this replaced let a deleted bundle drop
 // out of coverage silently). It stays out of the npm tarball — `files` does not
 // list it — so committing it changes nothing for the plugin's users.
-test('both patch files declare the presets they promise', () => {
-  const expected = [
-    { file: PRESET_PATCH_FILES[0], id: 'smart-memory' },
-    { file: PRESET_PATCH_FILES[1], id: 'compat-check' },
-  ]
-  for (const { file, id } of expected) {
-    assert.ok(existsSync(file), `${file} is committed, so it must be in this checkout`)
-    assert.match(read(file), new RegExp(`^\\s*id: ${id}$`, 'm'))
-  }
+test('the compat-check preset (and only that maintainer bundle) declares a preset', () => {
+  const compat = PRESET_PATCH_FILES[1]
+  assert.ok(existsSync(compat), `${compat} is committed, so it must be in this checkout`)
+  assert.match(read(compat), /^\s*id: compat-check$/m)
+  assert.match(read(compat), /^\s*-\s*id: preset-compat-check$/m)
 })
 
 // Check 2 needs an installed dsh; without one the honest answer is UNKNOWN, not

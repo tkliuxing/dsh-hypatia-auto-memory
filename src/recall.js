@@ -9,31 +9,31 @@
  * injection is prescribed for the first kind (agents that rebuild their prompt
  * every turn) and, as a last resort, the third (agents with no initiative).
  *
- * The earlier design injected `## Reference Information` on every human turn
- * from an `agent/pre-step` listener. That cost more than it looked:
+ * The seed is injected on the first `agent/pre-step` of the session, lazily and
+ * according to the session's memory mode at that moment. This replaced the
+ * `agent/created` + `agent.inject()` path:
  *
- * - It returned a `PreStepDecision` WITHOUT calling `next()`. Per cordis's
- *   waterfall contract that is a veto of the rest of the chain *including the
- *   loop's built-in behavior* — and the built-in is what appends DSH's own
- *   assembled runtime context section. The plugin was silently swallowing it.
- * - It blocked every turn on a `hypatia similar` subprocess (30s ceiling) whose
- *   query was the raw user text, which `docs/memory.md` specifically says not
- *   to do: reference entries should be found *"by analyzing (not
- *   verbatim-searching) the user input"*.
- * - It fixed the retrieval to the first human message of the turn, so the agent
- *   could not follow a lead it discovered mid-task.
- *
- * Rules and taboos stay pushed rather than pulled because they are preferences
- * the agent cannot know it should ask for. The bundled `hypatia-memory` skill
- * carries the query recipes for everything else.
+ * - Injection at `agent/created` happens before the user can press the memory
+ *   chip on a blank session, and before the session log has its first
+ *   memory-mode check; a session switched off before its first message must not
+ *   receive a seed at all.
+ * - The pre-step listener follows the waterfall contract: it calls `await
+ *   next()` first and only appends the seed message to the decision's
+ *   `messages`. An earlier version returned a `PreStepDecision` without calling
+ *   `next()`, which vetoed the rest of the chain — including the loop's own
+ *   runtime-context section. That bug must not come back.
+ * - The seeded message enters the log as a plugin-sourced user message with
+ *   `source: {kind: 'plugin:<name>', plugin, form: 'recall'}`, so the collector
+ *   skips it (recall output must never be re-logged into memory) and a plugin
+ *   reload can tell an already-seeded session from a fresh one by scanning the
+ *   log.
  *
  * The seed also names the shelf when it is not hypatia's `default`: the agent's
  * own `hypatia` calls would otherwise search one shelf while this plugin writes
  * to another. That line is sent even with the preload switched off or nothing
  * to preload, because it is not a preference — without it retrieval is wrong.
- *
- * The seed carries `source: {kind: 'plugin:<name>', plugin, form: 'recall'}` so the
- * collector skips it — recall output must never be re-logged into memory.
+ * It is still part of the seed, so a session whose memory mode is off receives
+ * nothing.
  *
  * @module dsh-hypatia-auto-memory/recall
  */
@@ -90,6 +90,26 @@ function renderRows(rows, cap) {
 }
 
 /**
+ * Whether this session's log already contains a recall seed (a fork inherited
+ * one, or a previous plugin instance seeded it before a hot reload).
+ *
+ * @param {any} session
+ * @returns {boolean}
+ */
+export function hasRecallSeed(session) {
+  let events = []
+  try {
+    events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+  } catch {
+    return false
+  }
+  return events.some((event) =>
+    event?.type === 'user/message'
+    && event.data?.source?.kind === `plugin:${PLUGIN_NAME}`
+    && event.data?.source?.form === 'recall')
+}
+
+/**
  * @param {{
  *   ctx: import('@deepseek-ai/cordis').Context,
  *   cli: ReturnType<import('./hypatia-client.js').createHypatiaClient>,
@@ -97,9 +117,10 @@ function renderRows(rows, cap) {
  *   getConfig: () => any,
  *   status: import('./status.js').StatusLog,
  *   projectFor: (session: any) => Promise<string>,
+ *   modeOf?: (session: any) => boolean,
  * }} deps
  */
-export function createRecall({ ctx, cli, shelf = DEFAULT_SHELF, getConfig, status, projectFor }) {
+export function createRecall({ ctx, cli, shelf = DEFAULT_SHELF, getConfig, status, projectFor, modeOf = () => true }) {
   async function queryRulesAndTaboos(agent) {
     const project = await projectFor(agent.session)
     return Promise.all([
@@ -114,15 +135,25 @@ export function createRecall({ ctx, cli, shelf = DEFAULT_SHELF, getConfig, statu
     ])
   }
 
+  /**
+   * Build the seed message for this agent, or `undefined` when there is
+   * nothing to inject (fake off, disabled, no preload, empty rows, or the
+   * session's memory mode is off). Does not mutate the agent.
+   *
+   * @param {any} agent
+   * @returns {Promise<any | undefined>}
+   */
   async function preloadRulesAndTaboos(agent) {
     const config = getConfig()
-    const preload = config.recall.preloadRulesTaboos !== false
+    if (config.enabled === false || config.recall?.enabled === false) return undefined
+    if (modeOf(agent?.session) === false) return undefined
+    const preload = config.recall?.preloadRulesTaboos !== false
     const namesShelf = shelf !== DEFAULT_SHELF
-    if (!preload && !namesShelf) return
+    if (!preload && !namesShelf) return undefined
     const [rules, taboos] = preload ? await queryRulesAndTaboos(agent) : [[], []]
     const rulesText = renderRows(rules, 400)
     const taboosText = renderRows(taboos, 400)
-    if (rulesText === '' && taboosText === '' && !namesShelf) return
+    if (rulesText === '' && taboosText === '' && !namesShelf) return undefined
 
     const sections = ['## Long-term memory (auto-loaded from hypatia)', '']
     if (namesShelf) {
@@ -130,30 +161,36 @@ export function createRecall({ ctx, cli, shelf = DEFAULT_SHELF, getConfig, statu
     }
     if (rulesText !== '') sections.push('### Rules', rulesText, '')
     if (taboosText !== '') sections.push('### Taboos', taboosText, '')
-    agent.inject(createUserMessage({
+    return createUserMessage({
       content: [{ type: 'text', text: sections.join('\n') }],
       source: { kind: `plugin:${PLUGIN_NAME}`, plugin: PLUGIN_NAME, form: 'recall' },
-    }))
-  }
-
-  function preload(agent) {
-    const config = getConfig()
-    if (config.enabled === false || config.recall.enabled === false) return
-    void preloadRulesAndTaboos(agent).catch((error) => {
-      status.warn(`rules preload failed: ${String(error)}`)
     })
   }
 
-  // dsh renamed this event: it emitted `agent/session-start` up to v0.1.5, and
-  // `agent/created` from v0.1.6 on. The plugin supports >=0.1.7 only, so the old
-  // name never fires — and `ctx.on` accepts any string, so subscribing to a name
-  // dsh no longer emits fails silently. `test/events.type-check.ts` pins every
-  // event this plugin subscribes to against cordis's `Events` interface.
-  ctx.on('agent/created', ({ agent }) => { preload(agent) })
+  /** Sessions whose first pre-step has already been decided. */
+  const attempted = new WeakSet()
 
-  // An agent created before this fiber attached never emits again. Upstream
-  // plugins cover that window the same way, by seeding the live registry once.
-  for (const agent of (ctx.agents?.list?.() ?? [])) preload(agent)
+  /**
+   * The lazy seed: once per session, on its first model step, by the mode at
+   * that moment. Always awaits `next()` first so the rest of the waterfall
+   * (including the loop's own runtime-context section) still runs.
+   */
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next()
+    if (decision?.kind === 'reject' || payload?.signal?.aborted) return decision
+    const session = payload?.agent?.session
+    if (session === undefined || attempted.has(session)) return decision
+    attempted.add(session)
+    if (hasRecallSeed(session)) return decision
+    try {
+      const message = await preloadRulesAndTaboos(payload.agent)
+      if (message === undefined) return decision
+      return { ...decision, messages: [...(decision.messages ?? []), message] }
+    } catch (error) {
+      status.warn(`rules preload failed: ${String(error)}`)
+      return decision
+    }
+  })
 
   return { preloadRulesAndTaboos }
 }
