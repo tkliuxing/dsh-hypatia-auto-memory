@@ -2,7 +2,7 @@
 
 > **给谁看**：本插件维护者。动手实现之前先读 §0（结论速览）、§4（纪律注入）、§5（会话开关）与 §6（迁移）。
 >
-> **状态**：设计草案（2026-12-15），**尚未实现**。文中「已核实」的宿主行为标注了来源；「待核实」的条目是开工前必须用最小实验钉住的不确定点。
+> **状态**：设计草案（2026-12-15，含当日三项决议），**尚未实现**。文中「已核实」的宿主行为标注了来源；剩余待确认项见 §9。
 >
 > **事实基线**：本仓库工作树 HEAD `7f68a10`（v2.4.7）+ 未提交改动（`cordis.patch.yml` 加回 `present` 的两行，见 §1.2）。本仓库行号以该工作树为准；宿主契约读 `deepseek-harness` 检出（0.3.0-rc.1），为各 tag 的可用性另用 `git grep <tag>` 核对过。
 >
@@ -24,12 +24,13 @@
 |---|---|
 | `smart-memory` 在 standard 基础上加了什么 | **只有一段人设**（约 2k 字中文 prefix + 一句 suffix，实测净 +935 tokens/请求）。工具上没有任何新增能力：相对当前 standard 只缺 `time-context`、`tool-schedule`、`planning`（plan-mode 组）、`tool-cordis`、`tool-document`、plugin-manager/market 等行；`present` 是 2026-12-15 刚补回的 |
 | 为什么不优雅 | DSH 的 `@deepseek-ai/dsh-agent-preset` 只能声明一棵完整 `plugins` 子树，**没有继承**；人设差异被迫复制整份 standard 花名册，于是有漂移（2.4.5 的 `list-agents` 失效）、缺工具（`present`）、同名工具行遮蔽 host 层配置、旧版 dsh 新包不存在导致整份 preset invalid 四类问题 |
-| A 方案怎么改 | 纪律改由插件注册一个**独立的 system prompt section** `hypatia:memory-discipline`，全局可见、各预设通用；**删除** `preset-smart-memory` 及其 profile override，用户继续用 standard（或任何预设）即带记忆纪律 |
+| A 方案怎么改 | 纪律改由插件注册一个**独立的 system prompt section** `hypatia:memory-discipline`，全局可见、各预设通用；**一次性删除** `preset-smart-memory` 及其 profile override（breaking），用户继续用 standard（或任何预设）即带记忆纪律 |
 | 开关放哪里 | **会话级**：会话日志里追加一条可忽略的插件记录 `plugin:dsh-hypatia-auto-memory/memory-mode` `{ enabled: boolean }`；默认 on；最后一次记录胜出；resume/fork 跟随日志自动继承 |
-| 用户怎么切 | ① 斜杠命令 `/memory off` / `/memory on` / `/memory status`；② 对话框 composer 工具行的 `conversation.input.left` 槽位里一个 chip，经 `remote.commands.execute(sessionId, '/memory off', [])` 走同一条命令路径；状态用插件注册的 session projection 的 wire view 提供给客户端（`useProjection('hypatiaMemoryMode')`） |
+| 用户怎么切 | ① 斜杠命令 `/memory off` / `/memory on` / `/memory status`；② 对话框 composer 工具行的 `conversation.input.left` 槽位里一个 chip（空白新会话同样渲染，已核实），经 `remote.commands.execute(sessionId, '/memory off', [])` 走同一条命令路径；状态用插件注册的 session projection 的 wire view 提供给客户端（`useProjection('hypatiaMemoryMode')`） |
 | off 时什么会停 | 纪律 section 换成一句关闭声明、recall 预载跳过、collector 不写任何 `msg-*`/会话节点、consolidator 不排不跑、`hypatia_summarize`/`/hypatia-summarize` 拒绝；已写入的记忆**不删**、已注入上下文的种子**不撤**；`/memory` 命令与 UI 开关本身仍可用（否则回不到 on） |
 | 不做什么 | 不阻止 agent 用 bash 手动调 `hypatia` CLI（需要工具面限制是另一层设计）；不做 per-turn 动态召回；不追溯清理 off 之前的记忆 |
-| 最大风险 | 删除 preset id 是**破坏性**的：旧会话日志 header/记录里写着 `agentPreset: smart-memory`，用户 profile 里 `selectedDefault: smart-memory`。需要一个过渡方案（§6.2） |
+| 最大风险 | 删除 preset id 是**破坏性**的：旧会话日志 header/记录里写着 `agentPreset: smart-memory`，用户 profile 里 `selectedDefault: smart-memory`。**已决议（2026-12-15）一次性删除**，在版本说明（README 迁移段 + 下一大版本 GitHub Release notes）里写清迁移步骤，见 §6.2 |
+| 已决议（2026-12-15） | ① 一次性删除预设（不设过渡版本，加版本说明）；② 提高 dsh 版本下限到 `^0.2.3-alpha.4 \|\| ^0.3.0-alpha.1`（§6.3）；③ `conversation.input.left` 在 hero 空白会话同样渲染（由 dsh-video-studio 的 `conversation.input.right` chip 实证，§5.5），不需要 HTTP route 备选 |
 
 ## 1. 背景与问题
 
@@ -63,8 +64,8 @@
 2. 会话级记忆模式：默认开；用户可以在**新开会话时**或**会话中途**把「记忆读写」整体关掉/再打开；状态随会话日志走（恢复、分叉自动继承）。
 3. 对话框（composer）里有一个可见、可点的开关；同时保留 `/memory` 命令供键盘、TUI、IM 文本与无障碍场景使用。
 4. off 必须真的停：纪律不注入、recall 不预载、不写 `msg-*`/`sum-*`、不排巩固、summary 入口拒绝。
-5. 删除 `preset-smart-memory` 并给出不坑已有用户的迁移路径。
-6. 明确 dsh 版本下限（§6.3）：要么提升到含记录 API 的版本，要么做按能力的降级；不静默丢功能。
+5. **一次性删除** `preset-smart-memory`，作为 breaking change 在版本说明（README 迁移段 + 下一大版本 GitHub Release notes）里写清迁移路径（§6.2）。
+6. **提高 dsh 版本下限**到 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`（§6.3）：该线起记录 API 在 `@deepseek-ai/dsh-session-store`，与 0.3.0 同一导入路径；旧版本被 dsh 的 peer 检查拒绝安装/启动。
 
 **非目标**
 
@@ -118,12 +119,12 @@
 
 - system prompt 与工具一样按 scope 合成：全局（插件所在 profile 层）注册的 section 对所有 agent 可见，除非近层用**同名** section 遮蔽。`hypatia:memory-discipline` 不会被任何人设遮蔽——`dsh-persona` 只注册 `deployment:persona-prefix` / `-suffix` 两个固定名字。
 - standard 的人设句原样保留，纪律在其后追加；ptc/minimal 等其它预设同理。若某个部署完全不需要这段纪律，把插件的 `discipline` 开关关掉（§5.6），或整插件 `enabled: false`。
-- 过渡期去重：若仍是 `smart-memory` 预设的会话（见 §6.2），其 persona 已带完整纪律。这种会话里 section 的 `text`：模式为 on 时返回 `''`（避免两份纪律重复）；模式为 off 时返回 §4.2 的关闭声明（用来撤销 persona 里那份仍在的纪律）。
+- 过渡期去重已取消：2026-12-15 决议一次性删除 `preset-smart-memory`（§6.2），不存在与插件 section 同时并存的 smart-memory 会话，无需按预设去重的分支。
 
 ### 4.4 兼容性
 
-- `systemPrompt.section`、`getSectionOrder` 在本插件当前支持的 dsh 范围之前就存在（宿主 `packages/core/system-prompt` 最迟在 2026-07 已有该 API；用 `git grep` 在 `dsh-v0.1.7-rc.1` 可查）。用 `ctx.inject(['systemPrompt'], …)` 作为可选依赖注册：服务缺失就不注册，只告警一次，不影响插件其余功能。
-- 插件 `package.json` 的 peer 范围不动（除 §6.3 的记录 API 决策可能带来的下限调整）。
+- `systemPrompt.section`、`getSectionOrder` 在 `dsh-v0.1.7-rc.1` 就可用（用 `git grep` 可查；新下限 `^0.2.3-alpha.4` 起当然具备）。仍用 `ctx.inject(['systemPrompt'], …)` 作为可选依赖注册：服务缺失就不注册，只告警一次，不影响插件其余功能。
+- 插件 `package.json` 的 dsh peer 范围随 §6.3 的决议提升到 `^0.2.3-alpha.4 || ^0.3.0-alpha.1` 并同步 README 的 dsh ≥ 说明。
 
 ## 5. 会话级记忆模式
 
@@ -180,15 +181,15 @@
   - 非法参数 → `{ kind: 'error', ... }`，不写记录。
 - 写入用同一函数 `setMemoryMode(session, enabled)`；命令是唯一用户写入路径，UI 也调它。
 - 命令注册只依赖 `commands` 服务（现有 `/hypatia-summarize` 的 `ctx.inject(['commands'], …)` 模式）。浏览器开关经 `remote.commands` 走的也是这条服务：没有 commands 服务的部署里，命令与 UI 写入入口一起不提供；纪律 section 与 Host 门控不受影响。
-- **空白新会话**能否直接执行 `/memory off`：计划在最小实验里验证（`remote.commands.execute` 针对 blank Session 的 live Agent 是否可执行）。若不行，UI 的写入路径改为插件自己的 Host HTTP route（见 §5.5 备选），命令留给已开始的会话。
+- **空白新会话**同样直接执行 `/memory off`：已核实空白新会话有 live Session 与输入框工具行（见 §5.5），`remote.commands.execute(sessionId, '/memory off', [])` 与手敲命令走同一路径。若命令执行返回 `ok:false`（例如会话不可写），UI 保持原状态并展示错误。
 
 ### 5.5 对话框 UI 开关
 
 **位置与槽位选择（已核实槽位存在）**
 
-- 用 `conversation.input.left`：`list`、`scope: 'session'`，「Compact controls at the left of the composer tool row」（`packages/client/ui-conversation/src/client/contract/slots.ts`）。它由内置 `InputBar` 渲染，条件为 `input !== undefined && sessionId !== undefined`，与 `conversation.input.permission`/`.plan` 同一行。hero（空白新会话）与已开始的会话共用同一组件（`variant` 只改样式）；只要空白新会话也满足上述条件，同一个 chip 在两个阶段就都在同一位置——这正是「新开会话时点一下关掉」的落点（是否满足见下一条待核实）。
+- 用 `conversation.input.left`：`list`、`scope: 'session'`，「Compact controls at the left of the composer tool row」（`packages/client/ui-conversation/src/client/contract/slots.ts`）。它由内置 `InputBar` 渲染，条件为 `input !== undefined && sessionId !== undefined`，与 `conversation.input.permission`/`.plan` 同一行。hero（空白新会话）与已开始的会话共用同一组件（`variant` 只改样式）；空白新会话同样满足上述条件（见下一条），所以同一个 chip 在新会话与已开始会话里都在同一位置——这正是「新开会话时点一下关掉」的落点。
 - 已有占用者（`ui-agent-preset` 等）用 `conversation.input.left`；我们的注册用 `{ name: 'conversation.input.left', id: 'memory-mode', order: <排在现有之后> }`，locale 用本插件的 `NS`。
-- **待核实**：空白新会话下 `input` 是否已定义、该槽是否实际渲染。实现时用一个客户端测试（jsdom/render）或最小实验钉住；若 hero 不渲染该槽，退路是同时给 `conversation.hero.options`（`scope: 'session'`，新会话行里 workspace/preset 控件之后的紧凑选项，list）注册一个同组件条目。
+- **空白新会话已核实会渲染**（2026-12-15）：参考 `dsh-video-studio`——它在 `conversation.input.right` 注册了一个 `ModelChip`（`src/client/index.ts` 行 177–178：`ctx.slots.register({ name: 'conversation.input.right', id: 'video-forge.model', order: 15, locale: NS }, ModelChip)`），`ModelChip` 无条件渲染（不判断 blank/hero，直接使用 `sessionId`；`src/client/model-chip.tsx` 行 68），该插件的新对话里这个输入框 chip 一直存在，无论空白与否。宿主 `InputBar` 对 `conversation.input.left` 与 `conversation.input.right` 用的是同一个渲染条件（`input !== undefined && sessionId !== undefined`，`packages/client/ui-conversation/src/client/skeleton/InputBar.tsx` 行 538–546），因此 hero 空白会话同样渲染 `conversation.input.left`。不需要退到 `conversation.hero.options`，也不需要 HTTP route 备选。
 
 **组件与数据流**
 
@@ -198,8 +199,6 @@
 - 渲染：一个小 chip 按钮，标明「记忆：开 / 记忆：关」与图标；`aria-pressed={enabled}`、`aria-label`（如「本会话长期记忆：开，点击关闭」）、`title` 说明边界（关闭后本会话不自动记录、不注入纪律、不预载规则；已写入的记忆保留；手动调 hypatia CLI 不受限）。错误用 `role="alert"` 或既有通知方式。`conversation.input.left` 不传 `locked`，组件自己处理 pending 与不可写状态（失败即反馈、不解锁假象）。投影缺失或 Host 不提供 commands：隐藏按钮（命令仍是通路）；加载中显示不可点状态。
 - 文案：`src/client/locales.ts` 的 zh/en 两套同时加；不出现「删除记忆」之类的误导措辞。
 - Memory tab 可选联动：`GET /api/dsh-hypatia-auto-memory/session` 的 payload 加 `memoryEnabled`（从同一 `modeOf` 读）→ `MemoryView` 在 off 时禁用总结按钮并显示说明。**v1 可以不做**；服务端拒绝已经兜底。
-
-**备选（仅当命令路径在空白会话不可用）**：复用现有 HTTP route family（[`src/memory-api.js`](../src/memory-api.js)，`/api/dsh-hypatia-auto-memory`，自带 loopback + same-origin 鉴权）加 `POST /mode?session=<id>`，body `{enabled:boolean}`；handler 内取 `ctx.sessions.get(sessionId)` 得到活会话并调用 `setMemoryMode`；响应回权威值。客户端仍从 projection 读状态，不需要轮询。此路引入新写入路由，只有在命令路径被实验否决时才启用。
 
 ### 5.6 开关的层级关系
 
@@ -217,36 +216,45 @@
 - 删除 [cordis.patch.yml](../cordis.patch.yml) 中 `preset-smart-memory` 的整段 `insert`（行 25–185 及其注释）；保留顶部 `hypatia-auto-memory` 插件行。
 - 新文件：`src/discipline.js`（纪律文本 + section 注册）、`src/memory-mode.js`（记录类型/校验/fold/缓存）、`src/client/MemoryModeChip.tsx` + css。
 - 改：[`src/index.js`](../src/index.js)（注册 discipline section 与会话模式；`modeOf` 传入 collector/recall/on-demand；配置加 `discipline` 若采纳）、[`src/recall.js`](../src/recall.js)（预载改惰性 pre-step + 读开关；**保留** pre-step 里调用 `await next()` 的链式契约——`src/recall.js` 开头记录过旧设计不调 `next()` 导致吞运行上下文的坑，不能重犯）、[`src/collector.js`](../src/collector.js)（off 跳过 + 水位/区间求交，见 §5.3）、[`src/queue.js`](../src/queue.js) 或 consolidator 执行入口（off 丢弃）、[`src/on-demand.js`](../src/on-demand.js)（拒绝 + `memory-off` 原因）、[`src/config.js`](../src/config.js)（可选 `discipline`）、[`src/client/index.tsx`](../src/client/index.tsx)（chip 注册）、[`src/client/locales.ts`](../src/client/locales.ts)（zh/en 文案）。
-- 依赖：若用 `appendPluginRecord`，在 `peerDependencies`（与 `peerDependenciesMeta.optional`）和 devDependencies 里按 §6.3 的决策加上 `@deepseek-ai/dsh-session-store`（0.2.3-alpha.4+ 的导出位置）或同时兼容 `@deepseek-ai/dsh-session`（0.2.1-alpha.2–0.2.3-alpha.3）；`@deepseek-ai/dsh-session-projection` 只是类型，不新增运行时依赖。`zod` 已是本包 dependencies（`^4.4.3`），可用于 projection 的 `stateSchema`/`viewSchema`；需核对宿主 projection 校验用的 zod 是否与运行时同一实现（`instanceof ZodType` 之类的跨副本问题——注册时会 `parse`，应无碍，实现时验证）。
+- 依赖（按 §6.3 决议）：把 dsh peer 下限提升到 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`（`package.json` 的 `dsh.engines.dsh`、`peerDependencies["@deepseek-ai/dsh"]` 与 `dsh-llm` / `dsh-storage-domain` / `dsh-tools` 同步改）；新增 `@deepseek-ai/dsh-session-store` peer（同区间，`peerDependenciesMeta.optional` 标 optional）与 devDependency，用于 `appendPluginRecord` / `pluginRecordOf`——0.2.3-alpha.4 起与 0.3.0 同一导入路径，不再需要 `@deepseek-ai/dsh-session` 的双导入兼容分支；`@deepseek-ai/dsh-session-projection` 只是类型，不新增运行时依赖。`zod` 已是本包 dependencies（`^4.4.3`），可用于 projection 的 `stateSchema`/`viewSchema`；需核对宿主 projection 校验用的 zod 是否与运行时同一实现（`instanceof ZodType` 之类的跨副本问题——注册时会 `parse`，应无碍，实现时验证）。README 的 Install 段与 compat-check 的覆盖版本同步更新（§6.3）。
 - 测试：见 §7；`test/preset-rows.test.mjs` 与 [`scripts/check-preset-rows.mjs`](../scripts/check-preset-rows.mjs) 对「`cordis.patch.yml` 没有 preset 行」仍应通过（它们遍历存在的 patch 文件；`compat-preset/` 仍有 preset 行且继续被检查）。当前 `package.json` 的 `files` 不含 `docs`；本设计文档留在仓库即可，不进 npm 包。
 
-### 6.2 旧 `smart-memory` 预设引用（破坏性，必须处理）
+### 6.2 旧 `smart-memory` 预设引用与一次性删除（breaking，已决议）
 
 - 已核实：`agent-preset-registry` 的 `mount(ctx, id)` → `retain(id)` 在 `definitions.get(id) === undefined` 时抛 `agent-preset/not-found`（`packages/preset/agent-preset-registry/src/index.ts`）。会话日志记载的 `agentPreset` 是投影/重建依据，不读 header 一处有专门注释说明（`packages/preset/agent-preset-registry/src/session.ts`）。
-- 因此直接删掉 `preset-smart-memory` 会：① 让 profile 里 `selectedDefault: smart-memory` 的部署在新会话时失败（本机 `~/.dsh/profiles/web/cordis.patch.yml` 行 213 现就是 `selectedDefault: smart-memory`）；② 让历史里用过 smart-memory 的会话在恢复/重建时找不到预设。
-- **推荐：两阶段发布。**
-  - **阶段 1（过渡版本）**：加 section + 会话模式 + UI；**保留** `preset-smart-memory` 行原样（含 `present` 修复；不再往它加新工具），并在插件 section 里对「记录中的预设 = `smart-memory`」的会话去重：模式 on 时返回 `''`（persona 已带纪律），模式 off 时返回关闭声明（撤销 persona 里的纪律，见 §4.3）。README 把「长程记忆」标记为 deprecated，新用户直接用 standard；迁移说明：把 `agent-preset-registry.selectedDefault` 改成 `standard`，已有 smart-memory 会话可继续用完。
-  - **阶段 2（下一个大版本或约定的弃用窗口后）**：删除该 preset 行；此时断的是仍停留在 smart-memory 的会话/默认值，README 与 release note 给出最后迁移步骤。阶段 1 中「对 smart-memory 会话跳过 section」的判据用 `ctx.get('agentPresets')?.presetForSession?.(session)`（registry 的公开方法，`presetForSession(session)` 读已记录预设）——若服务缺失则不去重（接受重复，不崩）。
-- 若维护者决定不做过渡（一次性删除）：本机与所有用户 profile 必须在升级前把 `selectedDefault` 改为 `standard`；历史 smart-memory 会话不可恢复（或需改日志，不做）。这应作为 **breaking change** 写进 release note，并明确说明。
-- 本机 profile 的 `preset-smart-memory` override 行（`~/.dsh/profiles/web/cordis.patch.yml` 行 495 起，为 HMR 加回 `present` 复制的整份预设）在阶段 1 若保留预设行，**删掉 override**，让包内声明成为唯一来源（否则两份 row 同 id，profile 层胜出会遮蔽包内；且 `unaddressable` 问题见 `wu-ship-smart-memory-preset-in-bundle-6eaae39a`）；删后 touch 一下 profile patch 让 HMR 重组。阶段 2 时没有可删的 override。
+- 因此删除 `preset-smart-memory` 会：① 让 profile 里 `selectedDefault: smart-memory` 的部署在新会话时失败（本机 `~/.dsh/profiles/web/cordis.patch.yml` 行 213 现就是 `selectedDefault: smart-memory`）；② 让历史里用过 smart-memory 的会话在恢复/重建时找不到预设。
+- **决议（2026-12-15）：一次性删除，不设过渡版本。** [cordis.patch.yml](../cordis.patch.yml) 里 `preset-smart-memory` 整段直接删；不保留 deprecated 副本，不做按预设的 section 去重分支（§4.3 的过渡期方案随之取消）。这是 **breaking change**，随下一个大版本发布（当前 2.4.7 → **3.0.0**；按仓库惯例，功能提交不改版本号，版本号与 `chore: release 3.0.0` 提交、`v3.0.0` tag 走 CI 发布）。
+- **版本说明必须写清**（README 中英的升级/迁移段 + 3.0.0 的 GitHub Release notes；`publish.yml` 只做 OIDC 发布、不生成 release notes，这部分发布时人工写）：
+  1. **移除了 `smart-memory`（「长程记忆」）预设**。记忆纪律改由 `hypatia-auto-memory` 插件以 `hypatia:memory-discipline` section 注入，standard 等任意预设的会话都自带，不再需要选择预设。
+  2. **升级前**把 profile `~/.dsh/profiles/<name>/cordis.patch.yml` 中 `agent-preset-registry` 的 `selectedDefault`（和/或 `default`，若有）从 `smart-memory` 改为 `standard`（或删掉该行回落到宿主默认）。不改的话，新会话创建会抛 `agent-preset/not-found`。
+  3. **历史里以 `agentPreset: smart-memory` 记录过的会话**升级后在恢复/重建时同样抛 `agent-preset/not-found`；不支持迁移这类会话（要保留的请在升级前用完或自行导出）。这是 breaking 的已知代价，版本说明要明说。
+  4. 删掉 profile 里手写的 `preset-smart-memory` override 行（若有；本机 `~/.dsh/profiles/web/cordis.patch.yml` 行 495 起，是 12-15 为 HMR 加回 `present` 复制的整份）。删后 touch 一下 profile patch 让 HMR 重组（同名 row 在 profile 层胜出会遮蔽包内并报 `unaddressable`，见 `wu-ship-smart-memory-preset-in-bundle-6eaae39a`）。
+  5. **记忆数据不受影响**：hypatia shelf 里已写入的条目不删、不动，只是相关会话不能再恢复。`present` 已由 standard 的花名册自带，不需要预设补丁。
+  6. **dsh 支持范围变化**（§6.3）：只支持 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`，更低版本在安装/启动时被 dsh 的 peer 检查拒绝。
+- 本机落地时同样执行上述 profile 清理（`selectedDefault` 改 `standard`、删 override 行），纳入实现 PR 的验收。
 
-### 6.3 版本下限与 API 可用性（已核实 + 待核实）
+### 6.3 版本下限与 API 可用性（已核实，已决议）
 
 已用 `git grep` 对宿主 tag 核对：
 
 | API | 可用性 |
 |---|---|
 | `systemPrompt.section` / `getSectionOrder` | 至少在 `dsh-v0.1.7-rc.1` 起可用（引入早于 2026-07） |
-| `ctx.sessionProjections` 服务 | `dsh-v0.1.7-alpha.1` 已有；`register()` 的参数形状与 `wire` 字段在历史版本上的兼容需在 compat-check 上核对 |
+| `ctx.sessionProjections` 服务 | `dsh-v0.1.7-alpha.1` 已有；`register()` 的参数形状与 `wire` 字段在下限内（0.2.3-alpha.4+）的兼容交 compat-check 确认 |
 | `appendPluginRecord` / `pluginRecordOf` | **`dsh-v0.1.7-rc.1` 与 `dsh-v0.2.0-rc.1` 没有**；`dsh-v0.2.1-alpha.2` 起在 `@deepseek-ai/dsh-session`；`dsh-v0.2.3-alpha.4` 起在 `@deepseek-ai/dsh-session-store`（0.3.0 各 rc 亦如此） |
-| `conversation.input.left` | `dsh` 客户端槽位自 2026-07/08 起存在（`git log -S`）；具体最低 tag 需 compat-check 确认；槽不存在时 `ctx.slots.inject` 不会调用注册（chip 不出现，命令仍可用） |
-| `remote.commands.execute` | 客户端 `ui-plan` 在用；需核对 0.1.7/0.2.x 的客户端是否都提供 |
+| `conversation.input.left` | 与 `.right` 同一渲染条件（`InputBar`）；`dsh-video-studio` 在 `conversation.input.right` 的 ModelChip 实证空白新会话也显示（§5.5）；最低 tag 由 compat-check 确认 |
+| `remote.commands.execute` | 客户端 `ui-plan` 在用；下限内的可用性交 compat-check 确认 |
 
-建议（实现前确认一条）：把新版本的 dsh peer 下限从 `>=0.1.7-rc.1` 提升到**含 `appendPluginRecord` 的版本**（`^0.2.1-alpha.2`，并处理导入路径）；若想保留 0.1.7/0.2.0 支持，加一个按能力的 helper 解析（先 `dsh-session-store` 再 `dsh-session`），两者都缺时**会话模式整功能关闭**（纪律 section 与去预设仍可用），并在状态日志里告警一次——不能悄悄把记录写坏或丢掉。对「没有 projection 的版本」同理降级为仅命令。这些都是「缺失必须显式可判」：不能默认成 on 却其实写不了记录。
+**决议（2026-12-15）：提高 dsh 版本下限**，新的区间为 **`^0.2.3-alpha.4 || ^0.3.0-alpha.1`**（每个通道显式列出，沿用 README 的区间写法——预发布版只有带同 `[major, minor, patch]` 比较器的 range 才能匹配）。
+
+- 理由：`appendPluginRecord` / `pluginRecordOf` 从 `dsh-v0.2.3-alpha.4` 起由 `@deepseek-ai/dsh-session-store` 导出，与 0.3.0 同一条导入路径；`dsh-v0.2.1-alpha.2`–`dsh-v0.2.3-alpha.3` 的 helper 位于 `@deepseek-ai/dsh-session`，不再纳入支持范围；0.1.7 / 0.2.0 线没有这条 API。不再需要按能力降级「会话模式整功能关闭」的分支。
+- 旧版本上 dsh 自身的 peer 检查会在安装与启动时拒绝（见 README Install 段），不会悄悄以坏状态运行。
+- 工程点（实现时一并做）：`package.json` 的 `dsh.engines.dsh`、`peerDependencies["@deepseek-ai/dsh"]` 及 `dsh-llm` / `dsh-storage-domain` / `dsh-tools` 全部改成新区间；新增 `@deepseek-ai/dsh-session-store` peer（同区间，`peerDependenciesMeta.optional` 标 optional）与 devDependency；README.md / README.zh-CN.md 的 Install 段改为「dsh ≥ 0.2.3-alpha.4（0.2.3 线）或 0.3 线」并更新示例区间；compat-check 的覆盖矩阵改为 0.2.3-alpha.4 线与 0.3.0 线（0.1.7 / 0.2.0 / 0.2.1 / 0.2.2 不再测）；3.0.0 版本说明写一句支持范围变化。
+- `ctx.inject(['systemPrompt'], …)` 的容错注册保留为防御性写法（服务缺失就不注册），不再是版本兼容手段。
 
 ### 6.4 文档与记忆条目
 
-- [README.md](../README.md) / [README.zh-CN.md](../README.zh-CN.md)：重写「Agent 预设：smart-memory」一节为「记忆纪律（插件注入）与会话开关」；更新工具集/花名册相关描述、`selectedDefault` 示例、迁移段；修正当前「standard 去掉 plan mode 组与 present」的过期描述。
+- [README.md](../README.md) / [README.zh-CN.md](../README.zh-CN.md)：重写「Agent 预设：smart-memory」一节为「记忆纪律（插件注入）与会话开关」；更新工具集/花名册相关描述、`selectedDefault` 示例、Install 段的 dsh 版本下限；新增「升级到 3.0.0」迁移段（§6.2 的六条：预设移除、`selectedDefault` 改 `standard`、旧 smart-memory 会话不可恢复、删 profile override、记忆数据不受影响、dsh 下限变化）；修正当前「standard 去掉 plan mode 组与 present」的过期描述。3.0.0 的 GitHub Release notes 写同样六条的精简版与本节链接。
 - 记忆库（不删旧条目）：`bundled-smart-memory-preset`、`smart-memory-preset-composition-and-roster-drift` 需以新条目 supersede（或更新）说明「预设已废弃、纪律由插件 section 注入」；§1.2 引用的几条 work unit 是历史事实，保持不动。实现落地后按 `hypatia-memory` 协议写一条 design-decision 级新条目。
 - 本设计文档：实现落地后把「状态」改为已实现并补实测行号/差异；开工中发现的事实回写到对应小节。
 
@@ -255,7 +263,7 @@
 **Host 单测（`node --test`）**
 
 1. `memory-mode.js`：记录校验（只有 `enabled` 布尔有效，缺字段/字符串/`null` 视为无效并沿用上一条）；fold（无记录默认 on；多条取最后；坏记录不覆盖前一条有效值）；`loggableRanges`（§5.3 的时间线示例、从中间某水位开始、整段 off、off→on→off）。
-2. discipline section：用假 `systemPrompt.section` 捕获注册（name/order/interpolate/text 函数）；on/off 文本切换与 retirement/replacement 行为；`smart-memory` 过渡期判据（有假 `agentPresets.presetForSession` 返回 `'smart-memory'` 时 text 为 `''`）。
+2. discipline section：用假 `systemPrompt.section` 捕获注册（name/order/interpolate/text 函数）；on/off 文本切换与 retirement/replacement 行为；`cordis.patch.yml` 不再有 `preset-smart-memory` / `config.id: smart-memory`（`test/preset-rows.test.mjs` 或新增断言钉住，防止回潮）。
 3. collector 门控：off 会话的 `session/event` 不调用写/ enqueue；`finalizeLiveSessions`/`backfillLiveSessions` 不补 off 区间且水位正确前移；on 记录后的消息从新基线开始；off 记录前的未写消息照常收尾。
 4. consolidator/queue：off 会话的排队任务出队即丢；in-flight 不被打断；`hypatia_summarize` 工具与 `/hypatia-summarize` 命令在 off 会话返回 `memory-off` 原因。
 5. `/memory` 命令：默认 on、off/on 写记录并返回成功文案、无参数/`status`、非法参数 error 且不写；setMemoryMode 幂等（重复写同值也追加记录，或优化为同值不写——选后者并在测试钉住）。
@@ -269,8 +277,9 @@
 - 新建空白会话，**第一条消息之前**点 chip 关闭再发送：全程没有任何该会话的 `msg-*`、没有 recall 种子消息（查会话日志 `system/message` / 注入消息）、该轮 system 是关闭声明。
 - 恢复（resume）一个曾关闭的会话：projection 仍为 off，纪律声明仍在、仍不写；fork 该会话：继承 off。
 - 纯文本路径：在输入框敲 `/memory off` 与 `/memory on` 与点 chip 等价。
-- `smart-memory` 过渡期（若走阶段 1）：smart-memory 会话不被注入两份纪律；切换到 standard 的新会话仍带纪律。
-- compat-check 矩阵至少覆盖：当前 0.3.0-rc.1、0.2.3（store 导入路径）、0.2.1（session 导入路径/或按 §6.3 不再支持）。
+- 预设删除（§6.2）：仓库 `cordis.patch.yml` 无 `preset-smart-memory` 行；`node scripts/check-preset-rows.mjs` 只对 `compat-preset/` 的 preset 行做静态/解析检查且通过；profile 按迁移段清理后（`selectedDefault: standard`、override 删掉）新会话正常、无 preset 相关 warning；仅写 `selectedDefault: smart-memory` 的旧配置确实报 `agent-preset/not-found`（作为版本说明的依据记录一次即可）。
+- 版本下限（§6.3）：在 `0.2.3-alpha.4` 线与当前 `0.3.0-rc.1` 上分别验证；对 `0.2.2-rc.5`（或 `0.1.7-rc.1`）验证 dsh 在安装/启动时拒绝该包而不是加载运行。
+- compat-check 矩阵覆盖：`0.2.3-alpha.4`（下限）、当前 `0.3.0-rc.1`（及最新 0.3.0 rc）；0.1.7 / 0.2.0 / 0.2.1 / 0.2.2 不再测。
 
 **验收硬条件**
 
@@ -280,18 +289,19 @@
 
 ## 8. 实施顺序（建议 PR 拆分）
 
-1. **PR-1（Host 基础）**：`src/discipline.js` + `src/memory-mode.js` + `src/index.js` 注册 section 与模式读取（先不接 UI、不删预设；对 smart-memory 预设会话跳过 section）；`discipline` 配置开关；单测。
+1. **PR-1（Host 基础 + 版本下限）**：`src/discipline.js` + `src/memory-mode.js` + `src/index.js` 注册 section 与模式读取；`discipline` 配置开关；按 §6.3 抬高 `package.json` 的 dsh 版本区间、加 `@deepseek-ai/dsh-session-store` peer/devDep、更新 README Install 段与 compat-check 覆盖矩阵；单测。
 2. **PR-2（门控）**：recall 惰性预载 + collector/queue/consolidator/on-demand 门控 + 水位区间；集成验收前两条场景先用手写的会话记录驱动（不依赖 UI）。
-3. **PR-3（命令 + UI）**：`/memory` 命令；host projection；`MemoryModeChip` 组件与 `locales.ts`；如需要则补 HTTP route 备选；client 单测。
-4. **PR-4（文档与迁移）**：README 中英；阶段 1 的 deprecation 说明；profile override 清理（本机）；记忆条目更新；然后规划阶段 2 删除预设的版本。
+3. **PR-3（命令 + UI）**：`/memory` 命令；host projection；`MemoryModeChip` 组件与 `locales.ts`（`conversation.input.left`，空白新会话同样渲染）；client 单测。
+4. **PR-4（删预设、文档与版本说明）**：删除 `cordis.patch.yml` 的 `preset-smart-memory` 整段；README 中英（预设置换、迁移段、版本说明、dsh 下限）；本机 profile 清理（`selectedDefault` 改 `standard`、删 override）；记忆条目 supersede/更新；3.0.0 版本号提交与 GitHub Release notes（人工写的 breaking 说明）。
 
-## 9. 未决问题（实现前/实现中需确认）
+## 9. 已决议与剩余待确认项
 
-1. **预设删除节奏**：阶段 1 过渡（推荐）还是直接 breaking（§6.2）。这决定 PR-4 与 README 的写法。
-2. **DSH 版本下限**：提升到含 `appendPluginRecord` 的版本，还是做跨版本 helper 解析 + 旧版本降级关功能（§6.3）。
-3. **空白新会话的命令执行**：`remote.commands.execute` 能否在 blank Session 上跑 `/memory off`；不能则 UI 改走 HTTP route（§5.5 备选）。同样要确认 `conversation.input.left` 在 hero 是否渲染（§5.5）。
-4. **子代理会话的继承语义**：父会话 off 时，subagent 子 agent 的 prompt 里纪律 section 不应再出现；分叉的 subagent 子会话是否携带父会话的 `memory-mode` 记录（日志 fork 会带；spawn 是否带需核对）。最低要求写进测试：off 会话派生的子代理不注入纪律、其产生的记忆写入也不落库（按 root session 的 mode 判断或按记录继承）。
-5. **`discipline` 是否做成可关配置**：默认 true；有的用户可能不想让 standard 会话多这段。做成 config 开关成本低（§5.6），但会多一个用户可见设置项。
-6. **投影 wire 的兼容性**：`sessionProjections.register` + `wire` 在 0.1.7/0.2.1 客户端能否正常下发并被 `useProjection` 读到（§6.3/§7 矩阵验证）；不行则 chip 在该版本不可用、仅命令可用。
-7. **Memory tab 联动**（off 时禁用总结按钮并显示说明）是否进 v1；服务端拒绝已足够安全。
-8. **`summary` 标记**（projection 的 wire `summary`）与 KV cache：每次 toggle 会让 system prompt section 文本变化一次，随之 prefix 变化一次；这是可接受的一次性代价，但要确认不会因为 projection 的 summary 字段每轮重发而扰动上下文（投影本身不进模型消息面，属框架内部）。
+**已决议（2026-12-15）**：① 预设**一次性删除**并加版本说明（§6.2）；② dsh 下限提到 **`^0.2.3-alpha.4 || ^0.3.0-alpha.1`**（§6.3）；③ `conversation.input.left` 在空白新会话照常渲染——以 `dsh-video-studio` 的 `conversation.input.right`（`ModelChip` 无条件渲染、新对话也一直显示）对照实证（§5.5）；④ 开关走 `/memory` 命令，UI 经 `remote.commands.execute` 走同一路径，**不需要** HTTP route 备选。
+
+剩余（实现细节级，不改变上面的方案）：
+
+1. **子代理会话的继承语义**：父会话 off 时，subagent 子 agent 的 prompt 里纪律 section 不应再出现；分叉的 subagent 子会话是否携带父会话的 `memory-mode` 记录（日志 fork 会带；spawn 是否带需核对）。最低要求写进测试：off 会话派生的子代理不注入纪律、其产生的记忆写入也不落库（按 root session 的 mode 判断或按记录继承）。
+2. **`discipline` 是否做成可关配置**：默认 true；有的用户可能不想让 standard 会话多这段。做成 config 开关成本低（§5.6），但会多一个用户可见设置项。
+3. **投影 wire 在下限 `0.2.3-alpha.4` 客户端上的实测**（§7 矩阵）：`sessionProjections.register` + `wire` 能否正常下发并被 `useProjection` 读到；若该版本读不到，chip 退化为仅命令可用，Host 门控不受影响。
+4. **Memory tab 联动**（off 时禁用总结按钮并显示说明）是否进 v1；服务端拒绝已足够安全。
+5. **`summary` 标记**（projection 的 wire `summary`）与 KV cache：每次 toggle 会让 system prompt section 文本变化一次，随之 prefix 变化一次；这是可接受的一次性代价，但要确认不会因为 projection 的 summary 字段每轮重发而扰动上下文（投影本身不进模型消息面，属框架内部）。
