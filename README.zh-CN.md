@@ -123,7 +123,8 @@ plugin:dsh-hypatia-auto-memory/memory-mode   { enabled: boolean }
   `remote.commands` 时报错而不是崩溃。
 - **off 时停什么：** 纪律 section 换成一句明确的关闭声明（不是空串，避免此前已注入的
   完整纪律看起来仍有效）；跳过 recall 预载（种子改为首个 `agent/pre-step` 时按当时
-  状态惰性注入，每个会话一次）；collector 不写任何 `msg-*`/`sum-*`/`wu-*`；off 区间
+  状态惰性注入；此后若被 compaction 从当前历史里摘要掉，会在下一个允许的 pre-step
+  重新注入）；collector 不写任何 `msg-*`/`sum-*`/`wu-*`；off 区间
   只前移水位、`/memory on` 恢复后不补写；队列里尚未执行的同会话 consolidate / cascade
   / session-node 任务出队即丢弃（已在执行的允许完成）；`hypatia_summarize` 与
   `/hypatia-summarize` 以 `memory-off` 原因拒绝。
@@ -169,7 +170,7 @@ collect fiber 拆除 ──▶ 对每个仍打开的会话做同样的收尾，�
                      consolidation backfill）
 显式请求 ──▶ /hypatia-summarize（不过模型）| hypatia_summarize | 记忆标签页按钮
                      ──▶ 同一个 consolidate 任务，但跳过阈值
-agent/pre-step ──▶ rules/taboos 种子追加到该步（惰性、一次、按会话模式门控）
+agent/pre-step ──▶ rules/taboos 种子追加到该步（惰性、按会话模式门控；compaction 后重注入）
 ```
 
 - **传输**是一个私有的 `hypatia mcp` 进程：在 subprocess service 上通过 stdio 走
@@ -324,9 +325,11 @@ agent/pre-step ──▶ rules/taboos 种子追加到该步（惰性、一次、
   知识。没有 `sessionPersistence` 的组合行为照旧：任务等待。
 
 - **Recall** 在会话的第一个 `agent/pre-step` 惰性预载项目/全局 rules 与 taboos，
-  每个会话一次，按当时的会话记忆模式决定。种子在 `await next()` 之后追加到该步的
+  按当时的会话记忆模式决定。种子在 `await next()` 之后追加到该步的
   messages 里，所以 waterfall（含 DSH 自己的运行时上下文段）仍会运行；第一步时
-  off 的会话不会收到种子，前缀里已带种子的 fork 不会重复注入。除此之外什么都不
+  off 的会话不会收到种子，前缀里已带种子的 fork 不会重复注入。若之后的 compaction
+  把种子从当前历史里摘要掉，下一个允许的 pre-step 会重新查询并注入当前的 rules 与
+  taboos；off 期间被摘要掉的种子等到 `/memory on` 后再补。除此之外什么都不
   推送，除了一行在 shelf 不是 `default` 时指明 shelf 名字，好让 Agent 自己的
   `hypatia` 调用去插件写入的地方找。检索由 Agent 通过随包技能完成，这正是
   [`memory-nolinear.md`](https://github.com/MarchLiu/hypatia/blob/main/docs/memory-nolinear.md)

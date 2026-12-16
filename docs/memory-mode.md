@@ -9,7 +9,7 @@
 > **相关代码**：
 > - 预设与插件声明：[`cordis.patch.yml`](../cordis.patch.yml)（`hypatia-auto-memory` 行在行 21–24，`preset-smart-memory` 在行 52 起）
 > - 纪律文本：同文件 `preset-smart-memory` 的 `persona` 行（prefix + 一行 suffix，行 61–88）
-> - 召回种子：[`src/recall.js`](../src/recall.js)（`createRecall`，`agent/created` 处预载，行 152；启动补齐，行 156）
+> - 召回种子：[`src/recall.js`](../src/recall.js)（`createRecall`，首个 `agent/pre-step` 惰性注入；compaction 后按当前 surface 补种，见 §10 §9.5）
 > - 采集/巩固：[`src/collector.js`](../src/collector.js)（`session/event` 监听行 522；`backfillLiveSessions`；`finalizeLiveSessions`）、[`src/queue.js`](../src/queue.js)
 > - 配置与默认值：[`src/config.js`](../src/config.js)（`DEFAULTS`、`Config` schema）
 > - 摘要入口：[`src/on-demand.js`](../src/on-demand.js)（`/hypatia-summarize` 与 `hypatia_summarize` 工具）
@@ -151,7 +151,7 @@
 | 面 | on（默认） | off |
 |---|---|---|
 | `hypatia:memory-discipline` section | 返回完整纪律 | 返回 §4.2 的一句关闭声明 |
-| recall 预载（rules/taboos） | 在会话**第一次模型步之前**按当时状态惰性注入一次；若那时是 off 则跳过 | 不注入；若会话中途从 on 转 off 且种子早已注入：**不撤回**（模型已读过），只从此刻起不再做新的 recall 注入 |
+| recall 预载（rules/taboos） | 在会话**第一次模型步之前**按当时状态惰性注入一次；若那时是 off 则跳过。此后若 compaction 把种子从当前 surface 摘要掉，在下一个允许的 pre-step 用当时最新的 rules/taboos 重新注入（见 §10 §9.5） | 不注入；若会话中途从 on 转 off 且种子早已注入：**不撤回**（模型已读过），只从此刻起不再做新的 recall 注入。compaction 后若仍是 off 也不补，等切回 on 后的下一个 pre-step 才补 |
 | collector（[`src/collector.js`](../src/collector.js)） | 照常：写 `msg-*`、enqueue span、turn/end 触发巩固 | 不写任何条目；**off 区间的日志只前移水位不落库**（见下） |
 | consolidator / queue | 照常 | 不排该会话的新任务；队列里尚未执行的同会话任务出队时丢弃；已开始执行、正在写 shelf 的一次允许完成（不可回滚） |
 | `hypatia_summarize` 工具、`/hypatia-summarize` 命令 | 照常 | 拒绝，返回明确原因（如 `memory-off`），不排任务 |
@@ -316,9 +316,12 @@
   不追加记录）；`src/memory-projection.js` 注册 `hypatiaMemoryMode` projection；
   `src/client/MemoryModeChip.tsx` 注册在 `conversation.input.left`，经
   `remote.commands.execute` 调用同一 `/memory on|off` 路径。
-- **门控实现**：`src/recall.js` 改为首个 `agent/pre-step` 惰性注入：先
-  `await next()`，再按当时 `modeOf(session)` 决定是否把种子追加到 `decision.messages`；
-  日志中已带 recall 种子的会话（fork / 插件重载）不重复注入。collector 的
+- **门控实现**：`src/recall.js` 改为 `agent/pre-step` 惰性注入：先
+  `await next()`，再按当时 `modeOf(session)` 决定是否把种子追加到 `decision.messages`。
+  种子是否已在上下文中按**当前 surface**（`session.surface.nodes` + `eventAt`）判断，
+  而不是按全量日志：fork / 插件重载若前缀仍带种子则不重复注入；compaction 摘要掉种子后
+  （旧事件仍在 append-only 日志里）在下一个允许的 pre-step 用当前最新的 rules/taboos
+  重注入一次（见 §9.5）。collector 的
   `enqueueUnlogged` 用 `loggableRanges` 裁掉首尾 off 段；队列的 `(kind, session)` 单
   range 合并无法表达多个不相交 on 区间，因此 log-message / consolidate 执行器都再用
   同一 fold 过滤事件（中间 off 段不进入 msg-* 或 transcript），消息序号按 on 消息
@@ -338,10 +341,32 @@
   Host 门控不依赖 projection。
 - **§9.4 Memory tab**：v1 未做 off 时禁用总结按钮的 UI 联动；服务端 `memory-off` 拒绝
   兜底，标签页仍可读已写内容。
-- **§9.5 recall 种子迁 system prompt section**：3.0.0 **不迁移**。本版只把注入点从
-  `agent/created` + `agent.inject()` 改为首个 `agent/pre-step` 的 decision message，
-  已解决 off 时机的门控与 `await next()` 契约；迁入动态 system section 会改变模型看到
-  的位置和缓存行为，列为 3.1 的实验项。
+- **§9.5 recall 种子与 system prompt section（2026-12-16 重议）**：**不迁**
+  system section，也不再把迁移列为 3.1 待办；3.0.0 内把真正的缺陷——种子被 compaction
+  摘要掉——在 user-role 上下文层修掉。
+  - **唯一站得住的动机是 compaction 耐久性**：DSH 的 `selectCompactableRange` 只保护
+    surface 节点 0 的 system head，早先的 user-role 种子落在压缩区间内、会被有损摘要
+    替换；admitted system section 则由 `sectionAdmissions` 在 compaction 后重建回头部
+    （`needsRebuild`）。原待办列的三条理由都不成立：插件注入的 `user/message`
+    （`source.kind !== 'user'`）在 UI 里是 context 节点，不是假用户气泡，DSH 自己的
+    runtime/time context 也是 user-role 快照；种子只注入一次、内容固定，不会比 system
+    section 更扰动缓存；DSH 不删除已 admitted 的 system 文本，只会追加替换/撤销通知，
+    「off 自动消失」与既定「已注入种子不撤回」相悖。
+  - **角色分类**：system section 是同步、harness 拥有的守则（`hypatia:memory-discipline`
+    应在那里）；recall 种子是运行时取回的数据，当前用户指令可以压过它，留在 user-role
+    上下文层。且 section 的 `text` provider 在 `agent/pre-step` 之前同步求值，异步
+    hypatia 查询要进首个 system head，需要预取竞态或绕注册接口的
+    `system-prompt/assemble` waterfall，还要给没有 `systemPrompt` 的下限宿主保留回退路径。
+  - **实现**：`src/recall.js` 的 `hasRecallSeed(session)` 改看当前 surface
+    （`surface.nodes` + `eventAt`；无 surface 的旧会话/测试夹具回退到 `snapshotEvents`）。
+    每会话状态机 `seeded` / `spent`：首个 pre-step 按当刻 mode 与 config 决定；off/disabled
+    或首次允许却没有内容可注入即 `spent`，此后不再重试。已 `seeded` 的会话一旦当前
+    surface 上不再有种子（compaction 或 rewind 把它 shadow 掉），在下一个 mode on 的
+    pre-step 重新查询当前 rules/taboos 并注入；重注入后前缀恢复稳定。off 期间不注入；
+    compaction 后仍 off 的，等切回 on 的下一次 pre-step 再补。由
+    `test/recall.test.mjs` 钉住：被 compaction 遮蔽的种子重注入且取最新规则、重注入按
+    mode 门控且切回 on 后恢复、首步 off 的会话终身不补种、前缀仍带种子的 fork/重载不重复注入。
+  - issue #19 的 recall 条目同步改写为「种子跨 compaction 保留」，不再提迁 system section。
 - **兼容与依赖**：dsh 下限 `^0.2.3-alpha.4 || ^0.3.0-alpha.1`；删除
   `session.modelCatalog` 旧 rail 与 Settings tab 回退；React peer
   `^18.2.0 || ^19.0.0`；`package-lock.json` 随 0.3 线重生。hypatia 下限 **4.1.0**

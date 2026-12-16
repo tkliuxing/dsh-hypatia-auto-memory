@@ -1,6 +1,7 @@
 /**
- * Recall seed: source kind, content rendering, lazy once-per-session pre-step
- * injection, and enablement / memory-mode guards.
+ * Recall seed: source kind, content rendering, lazy pre-step injection,
+ * re-injection after compaction removes the seed from the current surface,
+ * and enablement / memory-mode guards.
  *
  * The seed is the only persistent user message this plugin injects, so its
  * `source.kind` must be a producer-owned value (`plugin:<name>`) rather than
@@ -34,13 +35,38 @@ function makeConfig(overrides = {}) {
 }
 
 function makeAgent(events = []) {
-  const log = [...events]
-  return {
-    session: {
-      header: { id: 'session-test', cwd: '/w' },
-      snapshotEvents: () => [...log],
-      push(event) { log.push(event) },
+  const log = events.map((event) => ({ ...event }))
+  let nextSeq = log.reduce((max, event) => Math.max(max, event.seq ?? 0), 0) + 1
+  const surface = {
+    nodes: log.filter((event) => typeof event.seq === 'number' && event.type === 'user/message').map((event) => event.seq),
+  }
+  const session = {
+    header: { id: 'session-test', cwd: '/w' },
+    surface,
+    snapshotEvents: () => [...log],
+    eventAt: (seq) => log.find((event) => event.seq === seq),
+    push(event) {
+      const seq = event.seq ?? nextSeq
+      nextSeq = Math.max(nextSeq, seq + 1)
+      log.push({ ...event, seq })
+      return seq
     },
+    appendMessage(message) {
+      surface.nodes.push(session.push({ type: 'user/message', data: message, surfaceOp: 'append' }))
+    },
+    // What DSH's compaction does: the early surface (including the seed) is
+    // replaced by a checkpoint node, while the old event stays in the log.
+    compact() {
+      surface.nodes.length = 0
+      session.appendMessage({
+        role: 'user',
+        content: [{ type: 'text', text: 'compacted checkpoint' }],
+        source: { kind: 'compact-checkpoint' },
+      })
+    },
+  }
+  return {
+    session,
   }
 }
 
@@ -97,6 +123,13 @@ async function runPreStep(handler, agent, {
     nextCalls += 1
     return decision
   })
+  // DSH appends the plugin-injected messages to the surface before the model
+  // request; mirror that so later pre-steps see the seed in the current history.
+  const upstream = decision.messages ?? []
+  const injected = result?.kind === 'enter' ? result.messages ?? [] : []
+  for (const message of injected) {
+    if (!upstream.includes(message)) agent.session?.appendMessage?.(message)
+  }
   return { result, nextCalls }
 }
 
@@ -277,4 +310,76 @@ test('a session whose log already carries a recall seed is not seeded again afte
   const { result } = await runPreStep(handler, agent)
   assert.equal(result.messages.length, 1)
   assert.equal(deps.cli.queries.length, 0)
+})
+
+test('a seed shadowed by compaction is re-injected at the next pre-step with fresh rules', async () => {
+  const deps = makeDeps({
+    answers: {
+      knowledge: [
+        [{ key: 'rule-1', content: { data: 'Rule before compaction.' } }],
+        [],
+        [{ key: 'rule-2', content: { data: 'Rule after compaction.' } }],
+        [{ key: 'taboo-1', content: { data: 'Taboo after compaction.' } }],
+      ],
+    },
+  })
+  const handler = preStepHandler(deps)
+  const agent = makeAgent()
+
+  const first = await runPreStep(handler, agent)
+  assert.equal(first.result.messages.length, 2)
+  assert.ok(first.result.messages[1].content[0].text.includes('Rule before compaction.'))
+  assert.equal(deps.cli.queries.length, 2)
+
+  agent.session.compact()
+  assert.equal(hasRecallSeed(agent.session), false, 'a shadowed seed is no longer on the current surface')
+  assert.ok(
+    agent.session.snapshotEvents().some((event) => event.data?.source?.form === 'recall'),
+    'the old seed event is still in the append-only log',
+  )
+
+  const after = await runPreStep(handler, agent)
+  assert.equal(after.result.messages.length, 2, 'the seed is injected again after compaction')
+  const text = after.result.messages[1].content[0].text
+  assert.ok(text.includes('Rule after compaction.'))
+  assert.ok(text.includes('Taboo after compaction.'))
+  assert.ok(!text.includes('Rule before compaction.'), 're-injection fetches the current rules and taboos')
+  assert.equal(deps.cli.queries.length, 4)
+
+  const again = await runPreStep(handler, agent)
+  assert.equal(again.result.messages.length, 1, 'no re-injection while the new seed is on the surface')
+  assert.equal(deps.cli.queries.length, 4)
+})
+
+test('re-injection after compaction is mode-gated and resumes when memory is switched back on', async () => {
+  let enabled = true
+  const deps = makeDeps({
+    answers: {
+      knowledge: [
+        [{ key: 'rule-1', content: { data: 'Rule one.' } }],
+        [],
+        [{ key: 'rule-1', content: { data: 'Rule two.' } }],
+        [],
+      ],
+    },
+    modeOf: () => enabled,
+  })
+  const handler = preStepHandler(deps)
+  const agent = makeAgent()
+
+  const first = await runPreStep(handler, agent)
+  assert.equal(first.result.messages.length, 2)
+  assert.equal(deps.cli.queries.length, 2)
+
+  agent.session.compact()
+  enabled = false
+  const off = await runPreStep(handler, agent)
+  assert.equal(off.result.messages.length, 1, 'no seed is injected while memory is off')
+  assert.equal(deps.cli.queries.length, 2, 'mode off is decided before any query')
+
+  enabled = true
+  const on = await runPreStep(handler, agent)
+  assert.equal(on.result.messages.length, 2, 'switching memory back on re-seeds the compacted history')
+  assert.ok(on.result.messages[1].content[0].text.includes('Rule two.'))
+  assert.equal(deps.cli.queries.length, 4)
 })

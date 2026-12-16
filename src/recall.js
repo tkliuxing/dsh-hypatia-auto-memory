@@ -26,7 +26,19 @@
  *   `source: {kind: 'plugin:<name>', plugin, form: 'recall'}`, so the collector
  *   skips it (recall output must never be re-logged into memory) and a plugin
  *   reload can tell an already-seeded session from a fresh one by scanning the
- *   log.
+ *   model-visible surface.
+ *
+ * The seed is user-role context, not a system prompt section: DSH models
+ * dynamic runtime context (cwd, time, file references) as durable user-role
+ * snapshots, while system sections are synchronous, harness-owned
+ * instructions. The seed is recalled data the user's current instruction may
+ * override, so it stays in the context layer. What that layer lacks is
+ * durability across compaction: an early user message is summarised away,
+ * while system sections are re-admitted after every compaction. The pre-step
+ * listener therefore checks the CURRENT surface (not the append-only log),
+ * and re-injects the seed at the first allowed step after compaction has
+ * shadowed it — with fresh rules/taboos. A seed still carried by a fork's
+ * prefix, or by the surface after a reload, is not injected twice.
  *
  * The seed also names the shelf when it is not hypatia's `default`: the agent's
  * own `hypatia` calls would otherwise search one shelf while this plugin writes
@@ -90,23 +102,34 @@ function renderRows(rows, cap) {
 }
 
 /**
- * Whether this session's log already contains a recall seed (a fork inherited
- * one, or a previous plugin instance seeded it before a hot reload).
+ * Whether the session's CURRENT model-visible surface carries a recall seed
+ * (a fork inherited one, a previous plugin instance seeded it before a hot
+ * reload, or this instance re-injected it after a compaction). Events shadowed
+ * by compaction or a rewind stay in the append-only log but are not history
+ * the model sees, so they do not count here.
  *
  * @param {any} session
  * @returns {boolean}
  */
 export function hasRecallSeed(session) {
-  let events = []
   try {
-    events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+    const surface = session?.surface
+    if (surface !== undefined && surface !== null
+      && Array.isArray(surface.nodes) && typeof session.eventAt === 'function') {
+      return surface.nodes.some((seq) => isRecallSeedEvent(session.eventAt(seq)))
+    }
+    const events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+    return events.some(isRecallSeedEvent)
   } catch {
     return false
   }
-  return events.some((event) =>
-    event?.type === 'user/message'
+}
+
+/** Whether a session event is one of this plugin's recall seeds. */
+function isRecallSeedEvent(event) {
+  return event?.type === 'user/message'
     && event.data?.source?.kind === `plugin:${PLUGIN_NAME}`
-    && event.data?.source?.form === 'recall')
+    && event.data?.source?.form === 'recall'
 }
 
 /**
@@ -167,26 +190,55 @@ export function createRecall({ ctx, cli, shelf = DEFAULT_SHELF, getConfig, statu
     })
   }
 
-  /** Sessions whose first pre-step has already been decided. */
-  const attempted = new WeakSet()
+  /**
+   * Per-session seeding state:
+   * - absent: the first pre-step has not been decided yet;
+   * - 'seeded': a seed was admitted at some point, so if the current surface
+   *   no longer carries one (compaction or a rewind shadowed it) it is
+   *   re-injected at the next step allowed by mode and config;
+   * - 'spent': the first step was skipped by a gate, or an allowed attempt had
+   *   nothing to inject — never retry.
+   */
+  const state = new WeakMap()
 
   /**
-   * The lazy seed: once per session, on its first model step, by the mode at
-   * that moment. Always awaits `next()` first so the rest of the waterfall
-   * (including the loop's own runtime-context section) still runs.
+   * The lazy seed: on the first model step, by the mode at that moment; later,
+   * only when the current surface has lost the seed to compaction or a rewind.
+   * Always awaits `next()` first so the rest of the waterfall (including the
+   * loop's own runtime-context section) still runs.
    */
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
     if (decision?.kind === 'reject' || payload?.signal?.aborted) return decision
     const session = payload?.agent?.session
-    if (session === undefined || attempted.has(session)) return decision
-    attempted.add(session)
-    if (hasRecallSeed(session)) return decision
+    if (session === undefined) return decision
+    const current = state.get(session)
+    if (hasRecallSeed(session)) {
+      state.set(session, 'seeded')
+      return decision
+    }
+    if (current === 'spent') return decision
+    const config = getConfig()
+    const blocked = config.enabled === false
+      || config.recall?.enabled === false
+      || modeOf(session) === false
+    if (blocked) {
+      // A session off at its first step stays unseeded for its lifetime. One
+      // that was seeded earlier keeps that status, so switching memory back on
+      // after a compaction that swallowed the seed re-injects it.
+      if (current === undefined) state.set(session, 'spent')
+      return decision
+    }
     try {
       const message = await preloadRulesAndTaboos(payload.agent)
-      if (message === undefined) return decision
+      if (message === undefined) {
+        state.set(session, 'spent')
+        return decision
+      }
+      state.set(session, 'seeded')
       return { ...decision, messages: [...(decision.messages ?? []), message] }
     } catch (error) {
+      state.set(session, 'spent')
       status.warn(`rules preload failed: ${String(error)}`)
       return decision
     }

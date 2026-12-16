@@ -151,7 +151,8 @@ follows its live parent.
 - **Off means off:** the discipline section becomes an explicit revocation
   sentence (not an empty string, so previously admitted instructions are clearly
   withdrawn); recall preloading is skipped (the seed is injected lazily on the
-  first `agent/pre-step`, by the mode at that moment, and once per session);
+  first `agent/pre-step`, by the mode at that moment; if a later compaction
+  shadows it, it is re-injected at the next allowed step);
   the collector writes no `msg-*`/`sum-*`/`wu-*`; off intervals advance the
   watermark only and are never backfilled after `/memory on`; queued
   consolidation/cascade/session-node tasks for a session switched off are dropped
@@ -210,7 +211,7 @@ collect fiber dispose ──▶ the same flush for every session still open, per
                      consolidation backfill)
 explicit request ──▶ /hypatia-summarize (no model turn) | hypatia_summarize |
                      the Memory tab button ──▶ the same consolidate task, thresholds waived
-agent/pre-step ──▶ rules/taboos seed appended to the step (lazy, once, mode-gated)
+agent/pre-step ──▶ rules/taboos seed appended to the step (lazy, mode-gated; re-injected after compaction)
 ```
 
 - **Transport** is a private `hypatia mcp` process: JSON-RPC over stdio on the
@@ -425,11 +426,14 @@ agent/pre-step ──▶ rules/taboos seed appended to the step (lazy, once, mod
   before: the task waits.
 
 - **Recall** preloads project/global rules and taboos lazily on the session's
-  first `agent/pre-step`, once per session, by the memory mode at that moment.
+  first `agent/pre-step`, by the memory mode at that moment.
   The seed is appended to the step's messages after `await next()`, so the
   waterfall (including DSH's own runtime-context section) still runs; a session
   off at its first step receives no seed, and a fork that carries a seed in its
-  prefix is not seeded again. Nothing else is pushed, except one line naming
+  prefix is not seeded again. If a later compaction shadows the seed in the
+  current history, the next allowed pre-step re-queries and re-injects the
+  current rules and taboos; a seed dropped while memory is off waits until
+  `/memory on`. Nothing else is pushed, except one line naming
   the shelf when it is not `default`, so the agent's own `hypatia` calls look
   where the plugin writes. Retrieval is the agent's job through the bundled
   skill, which is what
